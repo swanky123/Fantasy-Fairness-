@@ -289,7 +289,7 @@
       // Create the Supabase browser client.
       const client = window.supabase.createClient(
         config.url,
-        config.publishableKey,
+      config.key,
         {
           auth: {
             autoRefreshToken: true,
