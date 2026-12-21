@@ -1,4 +1,4 @@
-<!doctype html>
+!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -30,7 +30,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 <button class="nav" data-tab="settings">Settings</button>
 </nav>
 </header>
-<div class="notice" style="margin:0;border-radius:0;text-align:center">Preview release — leagues, drafts, votes and reports are saved in <b>this browser only</b> and are not shared with other people yet.</div>
+<div class="notice" style="margin:0;border-radius:0;text-align:center">Shared league data syncs through your account. Weekly NFL scoring is calculated from nflverse statistics.</div>
 <main>
 <section id="dashboard" class="section active">
 <div class="hero"><div><div class="eyebrow">2027 season workspace · public leagues</div><h1>League HQ</h1><div class="muted">12-team · Full PPR · Snake draft</div></div><button class="btn" onclick="switchTab('draft')">Open draft room →</button></div>
@@ -39,7 +39,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 <div class="card span3"><div class="muted">Scoring format</div><div class="stat">PPR</div><span class="pill">1 point per reception</span></div>
 <div class="card span3"><div class="muted">Draft format</div><div class="stat">Snake</div><span class="pill">12 rounds demo</span></div>
 <div class="card span3"><div class="muted">Integrity status</div><div class="stat good">Active</div><span class="pill">Audit log enabled</span></div>
-<div class="card span7"><h3>League standings</h3><table><thead><tr><th>Rank</th><th>Team</th><th>W-L</th><th>Points</th></tr></thead><tbody id="standings"></tbody></table><div class="small">Sample preseason standings — live standings begin when a season data feed is connected.</div></div>
+<div class="card span7"><div class="row"><h3>Weekly scoring</h3><div style="width:115px"><select id="ffScoreWeek" aria-label="NFL week"><option value="1">Week 1</option><option value="2">Week 2</option><option value="3">Week 3</option><option value="4">Week 4</option><option value="5">Week 5</option><option value="6">Week 6</option><option value="7">Week 7</option><option value="8">Week 8</option><option value="9">Week 9</option><option value="10">Week 10</option><option value="11">Week 11</option><option value="12">Week 12</option><option value="13">Week 13</option><option value="14">Week 14</option><option value="15">Week 15</option><option value="16" selected>Week 16</option><option value="17">Week 17</option><option value="18">Week 18</option></select></div></div><table><thead><tr><th>Rank</th><th>Team</th><th>Roster</th><th>Points</th></tr></thead><tbody id="standings"></tbody></table><div id="ffScoreStatus" class="small">Choose a league in Draft Room to load weekly scores.</div><div class="small">Weekly points are calculated from NFL statistics. Matchup records (W-L) will be added with the league schedule feature.</div><div class="small">NFL statistics source: nflverse (CC-BY 4.0).</div></div>
 <div class="card span5"><h3>Fairness checklist</h3><div id="checklist"></div></div>
 <div class="card span12"><h3>League activity</h3><div id="activity" class="small"></div></div>
 </div>
@@ -124,7 +124,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 <div class="hero"><div><div class="eyebrow">League configuration</div><h1>Settings</h1><div class="muted">Core league rules for Fantasy Fairness.</div></div></div>
 <div class="grid">
 
-<div class="card span6"><h3>Default scoring preview</h3><table><tr><td>Reception</td><td>1.0</td></tr><tr><td>Passing yards</td><td>0.04 / yard</td></tr><tr><td>Passing TD</td><td>4</td></tr><tr><td>Rushing / receiving yards</td><td>0.1 / yard</td></tr><tr><td>Rushing / receiving TD</td><td>6</td></tr><tr><td>Interception thrown</td><td>-2</td></tr><tr><td>Fumble lost</td><td>-2</td></tr></table><p class="small">Illustrative defaults. Final scoring, roster slots, waiver priority, playoff format, and tie-breakers must be approved before launch.</p></div>
+<div class="card span6"><h3>Default scoring preview</h3><table><tr><td>Reception</td><td>1.0</td></tr><tr><td>Passing yards</td><td>0.04 / yard</td></tr><tr><td>Passing TD</td><td>4</td></tr><tr><td>Rushing / receiving yards</td><td>0.1 / yard</td></tr><tr><td>Rushing / receiving TD</td><td>6</td></tr><tr><td>Interception thrown</td><td>-2</td></tr><tr><td>Fumble lost</td><td>-2</td></tr><tr><td>Field goal made</td><td>3</td></tr><tr><td>Extra point made</td><td>1</td></tr><tr><td>D/ST sack</td><td>1</td></tr><tr><td>D/ST interception</td><td>2</td></tr><tr><td>D/ST fumble recovery</td><td>2</td></tr><tr><td>D/ST touchdown</td><td>6</td></tr><tr><td>D/ST safety</td><td>2</td></tr><tr><td>D/ST blocked kick</td><td>2</td></tr><tr><td>D/ST points allowed</td><td>0: 10 · 1–6: 7 · 7–13: 4 · 14–20: 1 · 21–27: 0 · 28–34: -1 · 35+: -4</td></tr></table><p class="small">These are the current default scoring values used by weekly scoring. League scoring format controls reception points. Custom scoring settings are a separate launch requirement.</p></div>
 <div class="card span12">
 <div class="card span12">
 <h3>The Chosen One</h3>
@@ -213,7 +213,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 </div>
 </section>
 
-<div class="footer">Fantasy Fairness · Interactive MVP prototype · Demo data only</div>
+<div class="footer">Fantasy Fairness · Shared league workspace · NFL statistics by nflverse (CC-BY 4.0)</div>
 </main>
 
 <script>
@@ -2857,6 +2857,94 @@ ffInit();
   window.addEventListener("ff:auth-state-changed", load);
   if (window.ffSupabase && selector.value) load();
   else setEditable(false);
+})();
+</script>
+
+
+<script>
+/* ---------- Weekly NFL scoring and shared league roster totals ---------- */
+(function () {
+  "use strict";
+  const selector = document.getElementById("ffDraftLeague");
+  const weekSelect = document.getElementById("ffScoreWeek");
+  const table = document.getElementById("standings");
+  const status = document.getElementById("ffScoreStatus");
+  if (!selector || !weekSelect || !table || !status) return;
+  let requestNumber = 0;
+  const esc = value => String(value == null ? "" : value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+  const say = message => { status.textContent = message; };
+
+  async function loadScores() {
+    const token = ++requestNumber;
+    const leagueId = selector.value;
+    if (!leagueId) { table.innerHTML = '<tr><td colspan="4">Select a league in Draft Room first.</td></tr>'; say("Waiting for a selected league."); return; }
+    const client = window.ffSupabase;
+    if (!client) { say("Sign in to load shared league scores."); return; }
+    const now = new Date();
+    const season = now.getUTCMonth() < 2 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
+    const week = Number(weekSelect.value || 1);
+    table.innerHTML = '<tr><td colspan="4">Loading weekly NFL statistics and rosters…</td></tr>';
+    say("Loading league rosters and week " + week + " NFL statistics…");
+    try {
+      const auth = await client.auth.getUser();
+      if (auth.error) throw auth.error;
+      if (!auth.data.user) throw new Error("Sign in to view weekly scores.");
+      const [leagueResult, membersResult, picksResult, movesResult] = await Promise.all([
+        client.from("leagues").select("id,name,scoring_format,team_count").eq("id", leagueId).single(),
+        client.from("league_members").select("id,team_name").eq("league_id", leagueId).order("joined_at", {ascending:true}),
+        client.from("league_draft_picks").select("team_member_id,player_id,player_name").eq("league_id", leagueId),
+        client.from("league_roster_transactions").select("team_member_id,player_id,player_name,move_type,created_at").eq("league_id", leagueId).order("created_at", {ascending:true})
+      ]);
+      if (leagueResult.error) throw leagueResult.error;
+      if (membersResult.error) throw membersResult.error;
+      if (picksResult.error) throw picksResult.error;
+      if (movesResult.error) throw movesResult.error;
+      const league = leagueResult.data;
+      const members = membersResult.data || [];
+      if (!members.length) throw new Error("This league has no joined teams yet.");
+      const rosterByMember = new Map(members.map(member => [member.id, new Map()]));
+      (picksResult.data || []).forEach(pick => {
+        const roster = rosterByMember.get(pick.team_member_id);
+        if (roster) roster.set(String(pick.player_id), pick.player_name);
+      });
+      (movesResult.data || []).forEach(move => {
+        const roster = rosterByMember.get(move.team_member_id);
+        if (!roster) return;
+        if (move.move_type === "drop") roster.delete(String(move.player_id));
+        else if (move.move_type === "add") roster.set(String(move.player_id), move.player_name);
+      });
+      const response = await fetch("/api/stats?season=" + season + "&week=" + week, {cache:"no-store"});
+      const feed = await response.json();
+      if (!response.ok || !feed.success) throw new Error(feed.message || "The NFL weekly statistics feed is unavailable.");
+      if (token !== requestNumber) return;
+      const scoreField = String(league.scoring_format || "Full PPR").toLowerCase().includes("half") ? "half_ppr" : String(league.scoring_format || "Full PPR").toLowerCase().includes("standard") ? "standard" : "full_ppr";
+      const statById = new Map((feed.stats || []).map(player => [String(player.player_id), player]));
+      (feed.defenses || []).forEach(defense => statById.set(String(defense.player_id), defense));
+      const rows = members.map(member => {
+        const roster = rosterByMember.get(member.id) || new Map();
+        let points = 0, scoredPlayers = 0;
+        roster.forEach((name, playerId) => {
+          const stat = statById.get(String(playerId));
+          if (stat) { points += Number(stat[scoreField] || 0); scoredPlayers++; }
+        });
+        return {name:member.team_name || "Team", rosterSize:roster.size, points:Number(points.toFixed(2)), scoredPlayers};
+      }).sort((a,b) => b.points-a.points || a.name.localeCompare(b.name));
+      table.innerHTML = rows.map((row,index) => '<tr><td>' + (index+1) + '</td><td>' + esc(row.name) + '</td><td>' + row.rosterSize + '</td><td><b>' + row.points.toFixed(2) + '</b></td></tr>').join("");
+      const updated = feed.updatedAt ? new Date(feed.updatedAt).toLocaleString() : "unknown";
+      say(league.name + " · " + league.scoring_format + " · NFL " + season + " Week " + week + " · " + feed.playerCount + " player stat lines and " + feed.defenseCount + " team-defense lines · feed built " + updated + ". Players without a game this week score 0.");
+    } catch (error) {
+      if (token !== requestNumber) return;
+      table.innerHTML = '<tr><td colspan="4">Weekly scores could not be loaded.</td></tr>';
+      say(error.message || "Could not calculate weekly scores.");
+    }
+  }
+  selector.addEventListener("change", loadScores);
+  weekSelect.addEventListener("change", loadScores);
+  document.querySelector('[data-tab="dashboard"]')?.addEventListener("click", loadScores);
+  window.addEventListener("ff:auth-ready", loadScores);
+  window.addEventListener("ff:auth-state-changed", loadScores);
+  window.addEventListener("ff:roster-updated", loadScores);
+  if (window.ffSupabase && selector.value) loadScores();
 })();
 </script>
 
