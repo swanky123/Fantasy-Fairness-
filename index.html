@@ -1095,12 +1095,17 @@ async function joinLeague(id) {
     return;
   }
 
-  const { data: existing } = await window.ffSupabase
+  const { data: existing, error: existingError } = await window.ffSupabase
     .from("league_members")
     .select("id")
     .eq("league_id", id)
     .eq("user_id", userId)
     .maybeSingle();
+
+  if (existingError) {
+    alert("Could not check your membership: " + existingError.message);
+    return;
+  }
 
   if (existing) {
     alert("You have already joined this league.");
@@ -1139,6 +1144,7 @@ async function joinLeague(id) {
   }
 
   alert("You successfully joined " + league.name + "!");
+  await renderLeagues();
   await renderPublicLeagues();
 }
 
@@ -1455,8 +1461,6 @@ function renderTrades() {
 
         return '<div class="card" style="margin-bottom:10px"><div class="row"><b>' +
           ffEsc(teams[t.a].name) + " ↔ " + ffEsc(teams[t.b].name) + '</b><span class="pill ' + status[1] + '">' +
-          ffEsc(status[0]) +
-
           ffEsc(status[0]) + '</span></div>' +
           '<p>' + ffEsc(teams[t.a].name) + ' sends: ' + ffEsc(t.sa) + '<br>' +
           ffEsc(teams[t.b].name) + ' sends: ' + ffEsc(t.sb) + '</p>' +
@@ -1631,8 +1635,7 @@ function ffInit() {
   ffLoad();
   loadSettings();
   ffRenderAll();
-  renderLeagues();
-  renderPublicLeagues();
+  // Supabase-backed league views initialize after auth.js loads below.
   // Draft buttons are delegated because the player list is re-rendered after every pick/filter.
   ffById("players").addEventListener("click", function (event) {
     const button = event.target.closest("button[data-id]");
@@ -1643,6 +1646,39 @@ function ffInit() {
 
 ffInit();
 </script>
-  <script src="/auth.js"></script>
+<script src="/auth.js"></script>
+<script>
+/* Initialize account-backed league views after auth.js connects Supabase. */
+(async function ffInitializeAccountViews() {
+  let attempts = 0;
+  while (!window.ffSupabase && attempts < 40) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    attempts++;
+  }
+
+  if (!window.ffSupabase) {
+    const mine = ffById("leagueDirectory");
+    const publicList = ffById("publicLeagueDirectory");
+    if (mine) mine.innerHTML = '<div class="empty">Account connection is unavailable. Refresh the page or try again later.</div>';
+    if (publicList) publicList.innerHTML = '<div class="empty">The league directory could not connect. Please refresh the page.</div>';
+    return;
+  }
+
+  await renderLeagues();
+  await renderPublicLeagues();
+
+  const leaguesTab = document.querySelector('[data-tab="leagues"]');
+  if (leaguesTab) leaguesTab.addEventListener("click", renderLeagues);
+  const joinTab = document.querySelector('[data-tab="join"]');
+  if (joinTab) joinTab.addEventListener("click", renderPublicLeagues);
+
+  if (window.ffSupabase.auth && window.ffSupabase.auth.onAuthStateChange) {
+    window.ffSupabase.auth.onAuthStateChange(async function () {
+      await renderLeagues();
+      await renderPublicLeagues();
+    });
+  }
+})();
+</script>
 </body>
 </html>
