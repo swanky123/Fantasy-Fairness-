@@ -208,6 +208,20 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
   <div class="card span12"><h3>Before public launch</h3><div class="notice">This prototype does not yet have secure user accounts, shared cloud storage, a live NFL statistics feed, payments, email verification, or production-grade league isolation. Do not enter passwords or private personal information here.</div></div>
   <div class="card span6"><h3>Your data</h3><p class="small">Everything in this preview is stored in this browser only. Clearing it removes your leagues, draft, trades, reports and settings on this device.</p><button class="btn danger" onclick="clearAllData()">Clear my data</button></div>
   <div class="card span6"><h3>About this release</h3><div class="notice">Preview release. There are no accounts yet, so leagues, drafts and votes are not shared between people or devices. Do not enter passwords or private information.</div></div>
+  <div class="card span12" id="ffWaiverClaimsCard">
+    <h3>Shared Waiver Claims</h3>
+    <p class="small">Submit a claim for your own team. The Chosen One can record an approval or denial. Claim decisions are shared; adding players to rosters is not automated yet.</p>
+    <div class="grid">
+      <div class="card span6">
+        <div class="field"><label for="ffWaiverPlayer">Player to claim</label><select id="ffWaiverPlayer"><option value="">Loading available players...</option></select></div>
+        <div class="field"><label for="ffWaiverDrop">Player to drop (optional)</label><input id="ffWaiverDrop" placeholder="Player name to drop"></div>
+        <div class="field"><label for="ffWaiverBid">FAAB bid (use 0 for rolling waivers)</label><input id="ffWaiverBid" type="number" min="0" step="1" value="0"></div>
+        <button class="btn" id="ffSubmitWaiverClaim" type="button">Submit waiver claim</button>
+      </div>
+      <div class="card span6"><h3>Claim status</h3><div id="ffWaiverStatus" class="small">Sign in and choose a league in Draft Room to load waiver claims.</div></div>
+      <div class="card span12"><h3>League claims</h3><div id="ffWaiverClaimList" class="small">No claims loaded.</div></div>
+    </div>
+  </div>
 </div>
 </section>
 
@@ -2514,6 +2528,199 @@ ffInit();
   });
   if (window.ffSupabase && leagueSelect && leagueSelect.value) loadIntegrity(leagueSelect.value);
   else setStatus("Sign in and select one of your leagues in Draft Room to load shared reports and audit history.");
+})();
+</script>
+
+
+<script>
+/* ---------- Supabase shared waiver claims and league waiver settings ---------- */
+(function () {
+  "use strict";
+  const leagueSelect = document.getElementById("ffDraftLeague");
+  const playerSelect = document.getElementById("ffWaiverPlayer");
+  const claimList = document.getElementById("ffWaiverClaimList");
+  const statusBox = document.getElementById("ffWaiverStatus");
+  const submitButton = document.getElementById("ffSubmitWaiverClaim");
+  if (!playerSelect || !claimList || !statusBox || !submitButton) return;
+
+  let activeLeagueId = null;
+  let currentUser = null;
+  let currentMember = null;
+  let chosenOne = false;
+  let memberRows = [];
+  let claimRows = [];
+  let settingsChannel = null;
+  let waiverBusy = false;
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[c];
+    });
+  }
+  function setStatus(message, isError) {
+    statusBox.textContent = message;
+    statusBox.style.color = isError ? "#b42318" : "";
+  }
+  async function clientAndUser() {
+    const client = window.ffSupabase;
+    if (!client) throw new Error("Account connection is not ready. Refresh the page after signing in.");
+    const auth = await client.auth.getUser();
+    if (auth.error) throw auth.error;
+    if (!auth.data || !auth.data.user) throw new Error("Sign in to use waiver claims.");
+    currentUser = auth.data.user;
+    return client;
+  }
+  function populatePlayers() {
+    const poolRows = Array.isArray(window.ffPool) ? window.ffPool : (typeof ffPool !== "undefined" ? ffPool : []);
+    const previous = playerSelect.value;
+    playerSelect.innerHTML = '<option value="">Choose an available player</option>' + poolRows
+      .filter(function (player) { return player && player.id && player.name; })
+      .map(function (player) { return '<option value="' + esc(player.id) + '" data-name="' + esc(player.name) + '">' + esc(player.name) + ' · ' + esc(player.pos || "") + ' · ' + esc(player.team || "FA") + '</option>'; }).join("");
+    if (previous) playerSelect.value = previous;
+  }
+  function renderClaims() {
+    if (!claimRows.length) {
+      claimList.textContent = "No waiver claims have been submitted for this league.";
+      return;
+    }
+    claimList.innerHTML = claimRows.map(function (claim) {
+      const owner = memberRows.find(function (m) { return m.id === claim.team_member_id; });
+      const isPending = String(claim.status || "pending").toLowerCase() === "pending";
+      const actions = chosenOne && isPending
+        ? '<div class="actions" style="margin-top:8px"><button class="btn secondary" type="button" onclick="ffSetWaiverClaimStatus(\'' + esc(claim.id) + '\',\'approved\')">Approve</button> <button class="btn danger" type="button" onclick="ffSetWaiverClaimStatus(\'' + esc(claim.id) + '\',\'denied\')">Deny</button></div>' : '';
+      return '<div class="card" style="margin:8px 0"><div class="row"><b>' + esc(claim.player_name) + '</b><span class="pill ' + (isPending ? 'warn' : 'good') + '">' + esc(claim.status || 'pending') + '</span></div>' +
+        '<div class="small">Team: ' + esc(owner ? owner.team_name : "League member") + ' · FAAB bid: ' + esc(claim.bid_amount == null ? 0 : claim.bid_amount) + '</div>' +
+        (claim.drop_player_name ? '<div class="small">Drop: ' + esc(claim.drop_player_name) + '</div>' : '') + actions + '</div>';
+    }).join("");
+  }
+  async function loadWaivers(leagueId) {
+    if (!leagueId || waiverBusy) return;
+    waiverBusy = true;
+    activeLeagueId = leagueId;
+    setStatus("Loading shared waiver settings and claims...");
+    try {
+      const client = await clientAndUser();
+      const membersResult = await client.from("league_members")
+        .select("id, league_id, user_id, team_name, is_chosen_one")
+        .eq("league_id", leagueId);
+      if (membersResult.error) throw membersResult.error;
+      memberRows = membersResult.data || [];
+      currentMember = memberRows.find(function (m) { return m.user_id === currentUser.id; }) || null;
+      if (!currentMember) throw new Error("Your account is not a member of this league.");
+      chosenOne = !!currentMember.is_chosen_one;
+
+      const claimResult = await client.from("league_waiver_claims")
+        .select("id, league_id, team_member_id, player_id, player_name, drop_player_id, drop_player_name, bid_amount, status, created_at")
+        .eq("league_id", leagueId).order("created_at", { ascending: false });
+      if (claimResult.error) throw claimResult.error;
+      claimRows = claimResult.data || [];
+      renderClaims();
+
+      const settingsResult = await client.from("league_settings")
+        .select("league_id, waiver_type, waiver_priority, waiver_time")
+        .eq("league_id", leagueId).maybeSingle();
+      if (settingsResult.error) throw settingsResult.error;
+      if (settingsResult.data) {
+        const saved = settingsResult.data;
+        if (document.getElementById("waiverType")) document.getElementById("waiverType").value = saved.waiver_type || "Rolling";
+        if (document.getElementById("waiverPriority")) document.getElementById("waiverPriority").value = saved.waiver_priority || "Reverse Standings";
+        if (document.getElementById("waiverTime")) document.getElementById("waiverTime").value = saved.waiver_time || "Daily at 3 AM";
+        document.getElementById("waiverSaveStatus").textContent = "Shared waiver rules loaded from this league.";
+      }
+      populatePlayers();
+      submitButton.disabled = false;
+      setStatus("Synced for " + currentMember.team_name + ". " + (chosenOne ? "You can review pending claims." : "You can submit claims for your team."));
+      if (settingsChannel) { await client.removeChannel(settingsChannel); settingsChannel = null; }
+      settingsChannel = client.channel("ff-waivers-" + leagueId)
+        .on("postgres_changes", {event:"*", schema:"public", table:"league_waiver_claims", filter:"league_id=eq." + leagueId}, function () {
+          if (activeLeagueId === leagueId) loadWaivers(leagueId);
+        }).subscribe();
+    } catch (error) {
+      setStatus(error.message || "Could not load waiver claims.", true);
+      claimRows = [];
+      renderClaims();
+    } finally { waiverBusy = false; }
+  }
+  window.saveWaiverRules = async function () {
+    const rules = {
+      waiver_type: document.getElementById("waiverType").value,
+      waiver_priority: document.getElementById("waiverPriority").value,
+      waiver_time: document.getElementById("waiverTime").value
+    };
+    const first = document.getElementById("tieBreaker").value;
+    const second = document.getElementById("tieBreaker2").value;
+    if (first === second) return alert("Please choose two different tiebreakers.");
+    if (!activeLeagueId || !currentMember) return alert("Choose one of your leagues in Draft Room first.");
+    if (!chosenOne) return alert("Only The Chosen One can change league waiver rules.");
+    try {
+      const client = await clientAndUser();
+      const result = await client.from("league_settings").upsert({
+        league_id: activeLeagueId,
+        waiver_type: rules.waiver_type,
+        waiver_priority: rules.waiver_priority,
+        waiver_time: rules.waiver_time,
+        updated_at: new Date().toISOString()
+      }, {onConflict:"league_id"});
+      if (result.error) throw result.error;
+      localStorage.setItem("fantasyFairnessWaiverRules", JSON.stringify({waiverType:rules.waiver_type, waiverPriority:rules.waiver_priority, waiverTime:rules.waiver_time, tieBreaker:first, tieBreaker2:second}));
+      document.getElementById("waiverSaveStatus").textContent = "Shared waiver rules saved for this league. Tiebreaker preferences remain local until their database fields are added.";
+      alert("Waiver rules saved to this league.");
+    } catch (error) { alert("Waiver rules were not saved: " + (error.message || error)); }
+  };
+  submitButton.addEventListener("click", async function () {
+    if (!activeLeagueId || !currentMember) return alert("Choose one of your leagues in Draft Room first.");
+    const option = playerSelect.options[playerSelect.selectedIndex];
+    const playerId = playerSelect.value;
+    const playerName = option && option.dataset ? option.dataset.name : "";
+    const dropName = document.getElementById("ffWaiverDrop").value.trim();
+    const bid = Number(document.getElementById("ffWaiverBid").value || 0);
+    if (!playerId || !playerName) return alert("Choose a player to claim.");
+    if (!Number.isInteger(bid) || bid < 0) return alert("Enter a whole-number FAAB bid of 0 or more.");
+    try {
+      submitButton.disabled = true;
+      const client = await clientAndUser();
+      const drafted = await client.from("league_draft_picks").select("player_id").eq("league_id", activeLeagueId);
+      if (drafted.error) throw drafted.error;
+      if ((drafted.data || []).some(function (p) { return String(p.player_id) === String(playerId); })) throw new Error("That player is already on a drafted roster.");
+      const result = await client.from("league_waiver_claims").insert({
+        league_id: activeLeagueId,
+        team_member_id: currentMember.id,
+        player_id: String(playerId),
+        player_name: playerName,
+        drop_player_name: dropName || null,
+        bid_amount: bid,
+        status: "pending"
+      });
+      if (result.error) throw result.error;
+      document.getElementById("ffWaiverDrop").value = "";
+      document.getElementById("ffWaiverBid").value = "0";
+      await loadWaivers(activeLeagueId);
+      alert("Your waiver claim was submitted.");
+    } catch (error) { alert("The waiver claim was not submitted: " + (error.message || error)); }
+    finally { submitButton.disabled = false; }
+  });
+  window.ffSetWaiverClaimStatus = async function (claimId, nextStatus) {
+    if (!chosenOne || !currentMember) return alert("Only The Chosen One can decide waiver claims.");
+    if (nextStatus !== "approved" && nextStatus !== "denied") return;
+    if (!confirm("Record this waiver claim as " + nextStatus + "? This records the decision but does not automatically change team rosters.")) return;
+    try {
+      const client = await clientAndUser();
+      const result = await client.from("league_waiver_claims").update({status:nextStatus})
+        .eq("id", claimId).eq("league_id", activeLeagueId).eq("status", "pending");
+      if (result.error) throw result.error;
+      const audit = await client.from("league_audit_log").insert({
+        league_id: activeLeagueId, actor_user_id: currentUser.id,
+        action: "waiver_claim_" + nextStatus, details: {claim_id:claimId}
+      });
+      if (audit.error) console.warn("Waiver decision audit entry was not saved:", audit.error.message);
+      await loadWaivers(activeLeagueId);
+    } catch (error) { alert("The waiver decision was not saved: " + (error.message || error)); }
+  };
+  if (leagueSelect) leagueSelect.addEventListener("change", function () { loadWaivers(leagueSelect.value); });
+  window.addEventListener("ff:auth-ready", function () { if (leagueSelect && leagueSelect.value) loadWaivers(leagueSelect.value); });
+  window.addEventListener("ff:auth-state-changed", function () { if (leagueSelect && leagueSelect.value) loadWaivers(leagueSelect.value); });
+  populatePlayers();
+  if (leagueSelect && leagueSelect.value) loadWaivers(leagueSelect.value);
 })();
 </script>
 
