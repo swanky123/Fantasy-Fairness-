@@ -1,17 +1,99 @@
 
 "use strict";
 
-const PLAYER_STATS_URL = season =>
-  `https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_${season}.csv`;
-
-const SCHEDULES_URL =
-  "https://github.com/nflverse/nflverse-data/releases/download/schedules/schedules.csv";
+const GITHUB_API =
+  "https://api.github.com/repos/nflverse/nflverse-data/releases/tags/";
 
 const CACHE_MS = 15 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 25000;
+const FETCH_TIMEOUT_MS = 30000;
 const MAX_CSV_BYTES = 80 * 1024 * 1024;
 
 const cache = new Map();
+
+async function fetchText(url, sourceName) {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    FETCH_TIMEOUT_MS
+  );
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/vnd.github+json, text/csv, text/plain"
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `${sourceName} returned HTTP ${response.status}: ${url}`
+      );
+    }
+
+    const length = Number(
+      response.headers.get("content-length") || 0
+    );
+
+    if (length > MAX_CSV_BYTES) {
+      throw new Error(`${sourceName} is too large.`);
+    }
+
+    const body = await response.text();
+
+    if (!body || body.length > MAX_CSV_BYTES) {
+      throw new Error(`${sourceName} is empty or too large.`);
+    }
+
+    return body;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error(`${sourceName} timed out.`);
+    }
+
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getReleaseAsset(tag, filename) {
+  const releaseUrl = `${GITHUB_API}${tag}`;
+
+  const releaseText = await fetchText(
+    releaseUrl,
+    `GitHub release lookup (${tag})`
+  );
+
+  let release;
+
+  try {
+    release = JSON.parse(releaseText);
+  } catch {
+    throw new Error(`GitHub returned invalid release information for ${tag}.`);
+  }
+
+  const asset = (release.assets || []).find(
+    item => item.name === filename
+  );
+
+  if (!asset || !asset.browser_download_url) {
+    throw new Error(
+      `File ${filename} was not found in the GitHub release ${tag}.`
+    );
+  }
+
+  return asset.browser_download_url;
+}
+
+async function downloadCSV(tag, filename) {
+  const url = await getReleaseAsset(tag, filename);
+
+  return fetchText(
+    url,
+    `NFL statistics file ${filename}`
+  );
+}
 
 function parseCSV(input) {
   const rows = [];
@@ -69,59 +151,8 @@ function parseCSV(input) {
   });
 }
 
-async function download(url) {
-  const controller = new AbortController();
-
-  const timer = setTimeout(
-    () => controller.abort(),
-    FETCH_TIMEOUT_MS
-  );
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        Accept: "text/csv,text/plain;q=0.9,*/*;q=0.8"
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `NFL statistics source returned HTTP ${response.status}.`
-      );
-    }
-
-    const length = Number(
-      response.headers.get("content-length") || 0
-    );
-
-    if (length > MAX_CSV_BYTES) {
-      throw new Error("NFL statistics file is too large.");
-    }
-
-    const body = await response.text();
-
-    if (!body || body.length > MAX_CSV_BYTES) {
-      throw new Error(
-        "NFL statistics file is empty or too large."
-      );
-    }
-
-    return body;
-  } catch (error) {
-    if (error.name === "AbortError") {
-      throw new Error("NFL statistics request timed out.");
-    }
-
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function n(row, key) {
   const value = Number(row[key]);
-
   return Number.isFinite(value) ? value : 0;
 }
 
@@ -130,27 +161,21 @@ function scorePlayer(row, receptionPoints) {
     n(row, "passing_yards") * 0.04 +
     n(row, "passing_tds") * 4 -
     n(row, "passing_interceptions") * 2 +
-
     (
       n(row, "passing_2pt_conversions") +
       n(row, "rushing_2pt_conversions") +
       n(row, "receiving_2pt_conversions")
     ) * 2 +
-
     n(row, "rushing_yards") * 0.1 +
     n(row, "rushing_tds") * 6 +
-
     n(row, "receiving_yards") * 0.1 +
     n(row, "receiving_tds") * 6 +
-
     n(row, "receptions") * receptionPoints -
-
     (
       n(row, "sack_fumbles_lost") +
       n(row, "rushing_fumbles_lost") +
       n(row, "receiving_fumbles_lost")
     ) * 2 +
-
     n(row, "special_teams_tds") * 6 +
     n(row, "fg_made") * 3 +
     n(row, "pat_made")
@@ -168,21 +193,14 @@ function scoreDefense(stats, pointsAllowed) {
     allowed <= 27 ? 0 :
     allowed <= 34 ? -1 : -4;
 
-  const sacks = stats.sacks || 0;
-  const interceptions = stats.interceptions || 0;
-  const fumbles = stats.fumbleRecoveries || 0;
-  const touchdowns = stats.touchdowns || 0;
-  const safeties = stats.safeties || 0;
-  const blocks = stats.blocks || 0;
-
   return (
     pointsAllowedScore +
-    sacks +
-    interceptions * 2 +
-    fumbles * 2 +
-    touchdowns * 6 +
-    safeties * 2 +
-    blocks * 2
+    (stats.sacks || 0) +
+    (stats.interceptions || 0) * 2 +
+    (stats.fumbleRecoveries || 0) * 2 +
+    (stats.touchdowns || 0) * 6 +
+    (stats.safeties || 0) * 2 +
+    (stats.blocks || 0) * 2
   );
 }
 
@@ -194,17 +212,21 @@ async function loadSeason(season) {
   }
 
   const [playerCsv, scheduleCsv] = await Promise.all([
-    download(PLAYER_STATS_URL(season)),
-    download(SCHEDULES_URL)
+    downloadCSV(
+      "stats_player",
+      `stats_player_week_${season}.csv`
+    ),
+    downloadCSV(
+      "schedules",
+      "schedules.csv"
+    )
   ]);
 
   const playerRows = parseCSV(playerCsv);
   const scheduleRows = parseCSV(scheduleCsv);
 
   if (!playerRows.length) {
-    throw new Error(
-      "The NFL weekly player-stat file contained no rows."
-    );
+    throw new Error("The weekly player-stat file contained no rows.");
   }
 
   const games = new Map();
@@ -238,7 +260,6 @@ async function loadSeason(season) {
     if (String(row.season_type || "REG") !== "REG") return;
 
     const week = Number(row.week);
-
     const id = String(row.player_id || "").trim();
 
     const team = String(
@@ -248,31 +269,18 @@ async function loadSeason(season) {
     if (id) {
       const key = `${week}:${id}`;
 
-      const record = {
+      weekly.set(key, {
         player_id: id,
-
         name:
           row.player_display_name ||
           row.player_name ||
           "Unknown player",
-
         position: row.position || "",
         team,
-
-        standard: Number(
-          scorePlayer(row, 0).toFixed(2)
-        ),
-
-        half_ppr: Number(
-          scorePlayer(row, 0.5).toFixed(2)
-        ),
-
-        full_ppr: Number(
-          scorePlayer(row, 1).toFixed(2)
-        )
-      };
-
-      weekly.set(key, record);
+        standard: Number(scorePlayer(row, 0).toFixed(2)),
+        half_ppr: Number(scorePlayer(row, 0.5).toFixed(2)),
+        full_ppr: Number(scorePlayer(row, 1).toFixed(2))
+      });
     }
 
     if (team) {
@@ -329,10 +337,10 @@ async function loadSeason(season) {
     );
 
     defenseOutput.push({
-      player_id: `DST-${d.team}`,
-      name: `${d.team} D/ST`,
+      player_id: `DST-${team}`,
+      name: `${team} D/ST`,
       position: "D/ST",
-      team: d.team,
+      team,
       week: d.week,
       points_allowed: pointsAllowed,
       standard: score,
@@ -435,8 +443,7 @@ module.exports = async function statsHandler(req, res) {
 
     return res.status(502).json({
       success: false,
-      message:
-        "Weekly NFL statistics are temporarily unavailable. Please try again later."
+      message: error.message
     });
   }
 };
