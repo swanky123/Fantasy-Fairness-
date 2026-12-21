@@ -123,7 +123,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 <section id="settings" class="section">
 <div class="hero"><div><div class="eyebrow">League configuration</div><h1>Settings</h1><div class="muted">Core league rules for Fantasy Fairness.</div></div></div>
 <div class="grid">
-<div class="card span6"><h3>League basics</h3><div class="field"><label>League name</label><input value="Fantasy Fairness"></div><div class="field"><label>Teams</label><input value="12 teams" disabled></div><div class="field"><label>Scoring</label><input value="Full PPR" disabled></div><div class="field"><label>Draft</label><input value="Snake draft" disabled></div><div class="field"><label>Visibility</label><input value="Public league directory" disabled></div></div>
+
 <div class="card span6"><h3>Default scoring preview</h3><table><tr><td>Reception</td><td>1.0</td></tr><tr><td>Passing yards</td><td>0.04 / yard</td></tr><tr><td>Passing TD</td><td>4</td></tr><tr><td>Rushing / receiving yards</td><td>0.1 / yard</td></tr><tr><td>Rushing / receiving TD</td><td>6</td></tr><tr><td>Interception thrown</td><td>-2</td></tr><tr><td>Fumble lost</td><td>-2</td></tr></table><p class="small">Illustrative defaults. Final scoring, roster slots, waiver priority, playoff format, and tie-breakers must be approved before launch.</p></div>
 <div class="card span12">
 <div class="card span12">
@@ -133,29 +133,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
     Only The Chosen One is designated to change league rules and settings in this preview.
   </div>
 
-  <div class="field">
-    <label>The Chosen One's Name</label>
-    <input
-      type="text"
-      id="leagueManagerName"
-      placeholder="Enter The Chosen One's name"
-    >
-  </div>
-
-  <div class="field">
-    <label>Who Can Change League Settings?</label>
-    <select id="managerPermissions">
-      <option value="chosen-one-only">Only The Chosen One</option>
-    </select>
-  </div>
-
-  <button class="btn" onclick="saveManagerPermissions()">
-    Save Manager Permissions
-  </button>
-
-  <p id="managerSaveStatus" class="small">
-    Manager permissions have not been saved yet.
-  </p>
+  <p class="small">The Chosen One is assigned securely when a league is created. This role is read from the signed-in member record and cannot be reassigned from this page.</p>
 </div>
   <h3>Waiver Rules & Tiebreakers</h3>
 
@@ -205,9 +183,19 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
   <button class="btn" onclick="saveWaiverRules()">Save Waiver Rules</button>
   <p id="waiverSaveStatus" class="small">Rules have not been saved yet.</p>
 </div>
-  <div class="card span12"><h3>Before public launch</h3><div class="notice">This prototype does not yet have secure user accounts, shared cloud storage, a live NFL statistics feed, payments, email verification, or production-grade league isolation. Do not enter passwords or private personal information here.</div></div>
-  <div class="card span6"><h3>Your data</h3><p class="small">Everything in this preview is stored in this browser only. Clearing it removes your leagues, draft, trades, reports and settings on this device.</p><button class="btn danger" onclick="clearAllData()">Clear my data</button></div>
-  <div class="card span6"><h3>About this release</h3><div class="notice">Preview release. There are no accounts yet, so leagues, drafts and votes are not shared between people or devices. Do not enter passwords or private information.</div></div>
+  <div class="card span12" id="ffSharedLeagueSettings">
+    <h3>Selected league settings</h3>
+    <p class="small">Choose a league in Draft Room to view its shared configuration. Only The Chosen One can change league settings.</p>
+    <div id="ffLeagueSettingsStatus" class="small">Sign in and choose a league in Draft Room.</div>
+    <div class="grid" style="margin-top:12px">
+      <div class="card span6"><div class="small">League name</div><b id="ffSettingLeagueName">—</b></div>
+      <div class="card span3"><div class="small">Teams</div><b id="ffSettingTeamCount">—</b></div>
+      <div class="card span3"><div class="small">Scoring</div><b id="ffSettingScoring">—</b></div>
+      <div class="card span3"><div class="small">Draft type</div><b id="ffSettingDraft">—</b></div>
+      <div class="card span3"><div class="small">Visibility</div><b id="ffSettingVisibility">—</b></div>
+      <div class="card span6"><div class="small">Your permissions</div><b id="ffSettingRole">—</b></div>
+    </div>
+  </div>
   <div class="card span12" id="ffWaiverClaimsCard">
     <h3>Shared Waiver Claims</h3>
     <p class="small">Submit a claim for your own team. The Chosen One can record an approval or denial. Claim decisions are shared; adding players to rosters is not automated yet.</p>
@@ -2617,7 +2605,7 @@ ffInit();
       renderClaims();
 
       const settingsResult = await client.from("league_settings")
-        .select("league_id, waiver_type, waiver_priority, waiver_time")
+        .select("league_id, waiver_type, waiver_priority, waiver_time, tiebreaker_one, tiebreaker_two")
         .eq("league_id", leagueId).maybeSingle();
       if (settingsResult.error) throw settingsResult.error;
       if (settingsResult.data) {
@@ -2625,14 +2613,19 @@ ffInit();
         if (document.getElementById("waiverType")) document.getElementById("waiverType").value = saved.waiver_type || "Rolling";
         if (document.getElementById("waiverPriority")) document.getElementById("waiverPriority").value = saved.waiver_priority || "Reverse Standings";
         if (document.getElementById("waiverTime")) document.getElementById("waiverTime").value = saved.waiver_time || "Daily at 3 AM";
-        document.getElementById("waiverSaveStatus").textContent = "Shared waiver rules loaded from this league.";
+        if (document.getElementById("tieBreaker")) document.getElementById("tieBreaker").value = saved.tiebreaker_one || "Head-to-Head Record";
+        if (document.getElementById("tieBreaker2")) document.getElementById("tieBreaker2").value = saved.tiebreaker_two || "Points For";
+        document.getElementById("waiverSaveStatus").textContent = "Shared league settings loaded from Supabase.";
       }
       populatePlayers();
       submitButton.disabled = false;
       setStatus("Synced for " + currentMember.team_name + ". " + (chosenOne ? "You can review pending claims." : "You can submit claims for your team."));
       if (settingsChannel) { await client.removeChannel(settingsChannel); settingsChannel = null; }
-      settingsChannel = client.channel("ff-waivers-" + leagueId)
+      settingsChannel = client.channel("ff-waivers-and-settings-" + leagueId)
         .on("postgres_changes", {event:"*", schema:"public", table:"league_waiver_claims", filter:"league_id=eq." + leagueId}, function () {
+          if (activeLeagueId === leagueId) loadWaivers(leagueId);
+        })
+        .on("postgres_changes", {event:"*", schema:"public", table:"league_settings", filter:"league_id=eq." + leagueId}, function () {
           if (activeLeagueId === leagueId) loadWaivers(leagueId);
         }).subscribe();
     } catch (error) {
@@ -2659,11 +2652,13 @@ ffInit();
         waiver_type: rules.waiver_type,
         waiver_priority: rules.waiver_priority,
         waiver_time: rules.waiver_time,
+        tiebreaker_one: first,
+        tiebreaker_two: second,
         updated_at: new Date().toISOString()
       }, {onConflict:"league_id"});
       if (result.error) throw result.error;
       localStorage.setItem("fantasyFairnessWaiverRules", JSON.stringify({waiverType:rules.waiver_type, waiverPriority:rules.waiver_priority, waiverTime:rules.waiver_time, tieBreaker:first, tieBreaker2:second}));
-      document.getElementById("waiverSaveStatus").textContent = "Shared waiver rules saved for this league. Tiebreaker preferences remain local until their database fields are added.";
+      document.getElementById("waiverSaveStatus").textContent = "All waiver and tiebreaker settings were saved to this league.";
       alert("Waiver rules saved to this league.");
     } catch (error) { alert("Waiver rules were not saved: " + (error.message || error)); }
   };
@@ -2721,6 +2716,74 @@ ffInit();
   window.addEventListener("ff:auth-state-changed", function () { if (leagueSelect && leagueSelect.value) loadWaivers(leagueSelect.value); });
   populatePlayers();
   if (leagueSelect && leagueSelect.value) loadWaivers(leagueSelect.value);
+})();
+</script>
+
+
+<script>
+/* ---------- Shared league settings overview and permission gating ---------- */
+(function () {
+  "use strict";
+  const selector = document.getElementById("ffDraftLeague");
+  const status = document.getElementById("ffLeagueSettingsStatus");
+  if (!selector || !status) return;
+  let requestToken = 0;
+  const byId = id => document.getElementById(id);
+  function put(id, value) { const node = byId(id); if (node) node.textContent = value || "—"; }
+  function setEditable(canEdit) {
+    ["waiverType", "waiverPriority", "waiverTime", "tieBreaker", "tieBreaker2"].forEach(id => {
+      const node = byId(id); if (node) node.disabled = !canEdit;
+    });
+    const save = document.querySelector('button[onclick="saveWaiverRules()"]');
+    if (save) save.disabled = !canEdit;
+    const managerButton = document.querySelector('button[onclick="saveManagerPermissions()"]');
+    if (managerButton) managerButton.disabled = true;
+  }
+  async function load() {
+    const token = ++requestToken;
+    const leagueId = selector.value;
+    if (!leagueId) {
+      status.textContent = "Sign in and choose a league in Draft Room.";
+      ["ffSettingLeagueName","ffSettingTeamCount","ffSettingScoring","ffSettingDraft","ffSettingVisibility","ffSettingRole"].forEach(id => put(id, "—"));
+      setEditable(false); return;
+    }
+    const client = window.ffSupabase;
+    if (!client) { status.textContent = "Your account connection is not ready."; setEditable(false); return; }
+    status.textContent = "Loading shared league settings…";
+    try {
+      const auth = await client.auth.getUser();
+      if (auth.error) throw auth.error;
+      if (!auth.data.user) throw new Error("Sign in to view league settings.");
+      const [leagueResult, memberResult] = await Promise.all([
+        client.from("leagues").select("id,name,team_count,scoring_format,draft_type,visibility").eq("id", leagueId).single(),
+        client.from("league_members").select("is_chosen_one,team_name").eq("league_id", leagueId).eq("user_id", auth.data.user.id).maybeSingle()
+      ]);
+      if (leagueResult.error) throw leagueResult.error;
+      if (memberResult.error) throw memberResult.error;
+      if (token !== requestToken) return;
+      const league = leagueResult.data;
+      const member = memberResult.data;
+      if (!member) throw new Error("Your account is not a member of this league.");
+      const chosen = !!member.is_chosen_one;
+      put("ffSettingLeagueName", league.name);
+      put("ffSettingTeamCount", String(league.team_count || "—"));
+      put("ffSettingScoring", league.scoring_format || "—");
+      put("ffSettingDraft", league.draft_type || "—");
+      put("ffSettingVisibility", league.visibility || "—");
+      put("ffSettingRole", chosen ? "The Chosen One — can manage settings" : "League member — view only");
+      status.textContent = "Shared league information loaded. " + (chosen ? "You are The Chosen One." : "Only The Chosen One can change settings.");
+      setEditable(chosen);
+    } catch (error) {
+      if (token !== requestToken) return;
+      status.textContent = error.message || "Could not load league settings.";
+      setEditable(false);
+    }
+  }
+  selector.addEventListener("change", load);
+  window.addEventListener("ff:auth-ready", load);
+  window.addEventListener("ff:auth-state-changed", load);
+  if (window.ffSupabase && selector.value) load();
+  else setEditable(false);
 })();
 </script>
 
