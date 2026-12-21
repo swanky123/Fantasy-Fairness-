@@ -1709,9 +1709,11 @@ ffInit();
     status.style.color = isError ? "#b42318" : "";
   }
 
-  function cloudSnakeTeam(pickIndex) {
+  function cloudTeamForPick(pickIndex) {
     const round = Math.floor(pickIndex / cloudTeamCount);
     const slot = pickIndex % cloudTeamCount;
+    const draftType = String(cloudLeague && cloudLeague.draft_type || "Snake").toLowerCase();
+    if (draftType === "linear") return slot;
     return round % 2 === 0 ? slot : cloudTeamCount - 1 - slot;
   }
 
@@ -1869,13 +1871,16 @@ ffInit();
 
   async function writeCloudAudit(action, details) {
     try {
-      await window.ffSupabase.from("league_audit_log").insert({
+      const result = await window.ffSupabase.from("league_audit_log").insert({
         league_id: cloudLeague.id,
         actor_user_id: cloudUser.id,
         action: action,
         details: details || {}
       });
-    } catch (e) { /* Draft changes remain the source of truth. */ }
+      if (result.error) console.warn("Fantasy Fairness audit entry was not saved:", result.error.message);
+    } catch (e) {
+      console.warn("Fantasy Fairness audit entry was not saved:", e && e.message ? e.message : e);
+    }
   }
 
   window.makePick = async function (playerId) {
@@ -1888,7 +1893,7 @@ ffInit();
     if (picks.some(function (pick) { return String(pick.id) === String(player.id); })) return alert("That player has already been drafted.");
 
     const overall = picks.length + 1;
-    const teamIndex = cloudSnakeTeam(picks.length);
+    const teamIndex = cloudTeamForPick(picks.length);
     const member = cloudMembers[teamIndex];
     if (!member) return alert("The team for this pick could not be found.");
     if (!confirm((member.team_name || teams[teamIndex].name) + " drafts " + player.name + " (" + player.pos + ")?")) return;
@@ -1940,7 +1945,7 @@ ffInit();
   window.renderDraft = function () {
     const total = cloudTeamCount * 12;
     const count = picks.length;
-    const teamIndex = count < total ? cloudSnakeTeam(count) : 0;
+    const teamIndex = count < total ? cloudTeamForPick(count) : 0;
     const nextTeam = cloudMembers[teamIndex];
     const pickStatus = ffById("pickStatus");
     if (pickStatus) pickStatus.textContent = "Pick " + Math.min(count + 1, total) + " of " + total;
