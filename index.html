@@ -1142,6 +1142,88 @@ async function joinLeague(id) {
   await renderPublicLeagues();
 }
 
+/* ---------- find a shared league by its League ID ---------- */
+async function findLeagueByCode() {
+  const code = ffById("joinLeagueCode").value.trim().toUpperCase();
+  const result = ffById("joinLeagueResult");
+
+  if (!code) {
+    result.innerHTML = "Please enter a League ID.";
+    return;
+  }
+
+  if (!window.ffSupabase) {
+    result.innerHTML = "Supabase is not connected. Please refresh.";
+    return;
+  }
+
+  result.innerHTML = "Searching for league...";
+
+  const { data: league, error } = await window.ffSupabase
+    .from("leagues")
+    .select("id, name, code, team_count, scoring_format, draft_type, visibility, status")
+    .eq("code", code)
+    .maybeSingle();
+
+  if (error) {
+    result.innerHTML = "Search failed: " + ffEsc(error.message);
+    return;
+  }
+
+  if (!league || league.visibility !== "public" || league.status !== "active") {
+    result.innerHTML = "No available public league was found with that ID.";
+    return;
+  }
+
+  const { data: userData } = await window.ffSupabase.auth.getUser();
+  const userId = userData && userData.user ? userData.user.id : null;
+
+  const { count, error: countError } = await window.ffSupabase
+    .from("league_members")
+    .select("id", { count: "exact", head: true })
+    .eq("league_id", league.id);
+
+  if (countError) {
+    result.innerHTML = "Could not check membership: " + ffEsc(countError.message);
+    return;
+  }
+
+  const members = count || 0;
+  const full = members >= league.team_count;
+
+  let button = "";
+
+  if (!userId) {
+    button = "<p>Please sign in before joining this league.</p>";
+  } else {
+    const { data: membership } = await window.ffSupabase
+      .from("league_members")
+      .select("id")
+      .eq("league_id", league.id)
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (membership) {
+      button = '<button class="btn secondary" disabled>Already Joined</button>';
+    } else if (full) {
+      button = '<button class="btn secondary" disabled>League Full</button>';
+    } else {
+      button = '<button class="btn" onclick="joinLeague(\'' + league.id + '\')">Join League</button>';
+    }
+  }
+
+  result.innerHTML = `
+    <div class="card" style="margin-top:12px">
+      <h3>${ffEsc(league.name)}</h3>
+      <p>League ID: ${ffEsc(league.code)}</p>
+      <p>${league.team_count} teams · ${ffEsc(league.scoring_format)}</p>
+      <p>${ffEsc(league.draft_type)} draft</p>
+      <p>Members: ${members}/${league.team_count}</p>
+      <div class="actions">${button}</div>
+    </div>
+  `;
+}
+
 /* ---------- draft ---------- */
 function renderPlayers() {
   const searchBox = ffById("playerSearch");
