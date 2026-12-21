@@ -273,14 +273,15 @@ async function loadSeason(season) {
     if (id) {
       const key = `${week}:${id}`;
 
-      weekly.set(key, {
-        player_id: id,
-        name:
-          row.player_display_name ||
-          row.player_name ||
-          "Unknown player",
-        position: row.position || "",
-        team,
+    weekly.set(key, {
+  player_id: id,
+  week,
+  name:
+    row.player_display_name ||
+    row.player_name ||
+    "Unknown player",
+  position: row.position || "",
+  team,
         standard: Number(scorePlayer(row, 0).toFixed(2)),
         half_ppr: Number(scorePlayer(row, 0.5).toFixed(2)),
         full_ppr: Number(scorePlayer(row, 1).toFixed(2))
