@@ -1983,5 +1983,313 @@ ffInit();
 })();
 </script>
 
+<script>
+/* ---------- Supabase shared trade review ---------- */
+(function () {
+  "use strict";
+
+  const leagueSelect = document.getElementById("ffDraftLeague");
+  const tradeList = document.getElementById("tradeList");
+  let activeLeagueId = null;
+  let activeLeague = null;
+  let members = [];
+  let currentMember = null;
+  let currentUser = null;
+  let tradeRows = [];
+  let votesByTrade = {};
+  let channel = null;
+  let loading = false;
+  let reloadQueued = false;
+  let queuedLeagueId = null;
+
+  if (!tradeList) return;
+
+  const status = document.createElement("div");
+  status.id = "ffTradeCloudStatus";
+  status.className = "small";
+  status.style.margin = "8px 0 12px";
+  tradeList.parentNode.insertBefore(status, tradeList);
+
+  function setStatus(message, error) {
+    status.textContent = message;
+    status.style.color = error ? "#b42318" : "";
+  }
+
+  function getClientAndUser() {
+    return (async function () {
+      const client = window.ffSupabase;
+      if (!client) throw new Error("Account connection is not ready. Refresh after signing in.");
+      const result = await client.auth.getUser();
+      if (result.error) throw result.error;
+      if (!result.data || !result.data.user) throw new Error("Sign in to use shared trade review.");
+      currentUser = result.data.user;
+      return client;
+    })();
+  }
+
+  function memberName(id) {
+    const member = members.find(function (item) { return item.id === id; });
+    return member ? (member.team_name || "Team") : "Unknown team";
+  }
+
+  function tradeOutcome(trade) {
+    const votes = votesByTrade[trade.id] || [];
+    const yes = votes.filter(function (v) { return v.vote === "approve"; }).length;
+    const no = votes.filter(function (v) { return v.vote === "reject"; }).length;
+    const eligible = Math.max(0, members.length - 2);
+    const needed = Math.floor(eligible / 2) + 1;
+    if (trade.decision === "approved" || trade.decision === "rejected") {
+      return { outcome: trade.decision, yes: yes, no: no, needed: needed, votes: votes };
+    }
+    if (yes >= needed) return { outcome: "approved", yes: yes, no: no, needed: needed, votes: votes };
+    if (no >= needed) return { outcome: "rejected", yes: yes, no: no, needed: needed, votes: votes };
+    if (eligible > 0 && votes.length >= eligible) return { outcome: "tied", yes: yes, no: no, needed: needed, votes: votes };
+    return { outcome: "open", yes: yes, no: no, needed: needed, votes: votes };
+  }
+
+  function renderTradeForm() {
+    const a = document.getElementById("tradeA");
+    const b = document.getElementById("tradeB");
+    const submit = document.querySelector('#trades button[onclick="submitTrade()"]');
+    if (!a || !b) return;
+    const options = members.map(function (member) {
+      return '<option value="' + ffEsc(member.id) + '">' + ffEsc(member.team_name || "Team") + '</option>';
+    }).join("");
+    a.innerHTML = options;
+    b.innerHTML = options;
+    if (currentMember) {
+      a.value = currentMember.id;
+      const other = members.find(function (member) { return member.id !== currentMember.id; });
+      if (other) b.value = other.id;
+    }
+    const enabled = !!(activeLeague && currentMember && members.length === Number(activeLeague.team_count));
+    if (submit) submit.disabled = !enabled;
+  }
+
+  function renderSharedTrades() {
+    if (!tradeRows.length) {
+      tradeList.innerHTML = '<div class="empty">No trades submitted in this league yet.</div>';
+      return;
+    }
+
+    tradeList.innerHTML = tradeRows.map(function (trade) {
+      const info = tradeOutcome(trade);
+      const isTrader = currentMember && (currentMember.id === trade.team_a_member_id || currentMember.id === trade.team_b_member_id);
+      const hasVoted = currentMember && info.votes.some(function (vote) { return vote.voter_member_id === currentMember.id; });
+      const canVote = !!(currentMember && !isTrader && !hasVoted && info.outcome === "open");
+      const statusText = info.outcome === "open"
+        ? 'Voting open — ' + info.yes + ' approve / ' + info.no + ' reject (' + info.needed + ' needed)'
+        : info.outcome === "tied"
+          ? 'Tied ' + info.yes + '–' + info.no + ' — The Chosen One decides'
+          : (info.outcome === "approved" ? "Approved" : "Rejected") + (trade.decision ? " by The Chosen One" : " by league vote");
+      const statusClass = info.outcome === "approved" ? "good" : info.outcome === "rejected" ? "bad" : "warn";
+      const ballots = info.votes.map(function (vote) {
+        return ffEsc(memberName(vote.voter_member_id)) + ": " + ffEsc(vote.vote);
+      }).join(" · ") || "No votes yet";
+      let controls = "";
+      if (canVote) {
+        controls = '<div class="actions" style="margin-top:10px">' +
+          '<button class="btn secondary" onclick="voteTrade(\'' + ffEsc(trade.id) + '\',\'approve\')">Approve</button>' +
+          '<button class="btn secondary" onclick="voteTrade(\'' + ffEsc(trade.id) + '\',\'reject\')">Reject</button></div>';
+      } else if (info.outcome === "open" && isTrader) {
+        controls = '<div class="small" style="margin-top:8px">You are involved in this trade and cannot vote on it.</div>';
+      } else if (info.outcome === "open" && hasVoted) {
+        controls = '<div class="small" style="margin-top:8px">Your team has already voted on this trade.</div>';
+      }
+      if (info.outcome === "tied" && currentMember && currentMember.is_chosen_one) {
+        controls += '<div class="actions" style="margin-top:10px">' +
+          '<button class="btn secondary" onclick="decideTrade(\'' + ffEsc(trade.id) + '\',\'approved\')">Chosen One: approve</button>' +
+          '<button class="btn secondary" onclick="decideTrade(\'' + ffEsc(trade.id) + '\',\'rejected\')">Chosen One: reject</button></div>';
+      }
+      return '<div class="card" style="margin-bottom:10px"><div class="row"><b>' +
+        ffEsc(memberName(trade.team_a_member_id)) + ' ↔ ' + ffEsc(memberName(trade.team_b_member_id)) +
+        '</b><span class="pill ' + statusClass + '">' + ffEsc(statusText) + '</span></div>' +
+        '<p>' + ffEsc(memberName(trade.team_a_member_id)) + ' sends: ' + ffEsc(trade.assets_a) + '<br>' +
+        ffEsc(memberName(trade.team_b_member_id)) + ' sends: ' + ffEsc(trade.assets_b) + '</p>' +
+        '<div class="small">' + ffEsc(trade.reason || "No context supplied") + '</div>' +
+        '<div class="small" style="margin-top:7px">Votes: ' + ballots + '</div>' +
+        (trade.decision_note ? '<div class="notice" style="margin-top:8px">Decision rationale: ' + ffEsc(trade.decision_note) + '</div>' : '') +
+        controls + '</div>';
+    }).join("");
+  }
+
+  async function loadTrades(leagueId) {
+    if (!leagueId) return;
+    if (loading) { reloadQueued = true; queuedLeagueId = leagueId; return; }
+    loading = true;
+    activeLeagueId = leagueId;
+    activeLeague = null;
+    currentMember = null;
+    members = [];
+    renderTradeForm();
+    setStatus("Loading shared trades and votes...");
+    try {
+      const client = await getClientAndUser();
+      const membershipResult = await client.from("league_members")
+        .select("id, league_id, user_id, team_name, is_chosen_one, leagues!inner(id,name,team_count)")
+        .eq("league_id", leagueId)
+        .order("joined_at", { ascending: true });
+      if (membershipResult.error) throw membershipResult.error;
+      members = membershipResult.data || [];
+      if (!members.length) throw new Error("You are not a member of this league.");
+      activeLeague = members[0].leagues;
+      currentMember = members.find(function (member) { return member.user_id === currentUser.id; }) || null;
+      if (!currentMember) throw new Error("Your account is not a member of this league.");
+
+      const tradeResult = await client.from("league_trades")
+        .select("id, league_id, team_a_member_id, team_b_member_id, assets_a, assets_b, reason, status, decision, decision_note, created_by, created_at")
+        .eq("league_id", leagueId)
+        .order("created_at", { ascending: false });
+      if (tradeResult.error) throw tradeResult.error;
+      tradeRows = tradeResult.data || [];
+      votesByTrade = {};
+      if (tradeRows.length) {
+        const voteResult = await client.from("league_trade_votes")
+          .select("id, trade_id, voter_member_id, vote, created_at")
+          .in("trade_id", tradeRows.map(function (trade) { return trade.id; }));
+        if (voteResult.error) throw voteResult.error;
+        (voteResult.data || []).forEach(function (vote) {
+          if (!votesByTrade[vote.trade_id]) votesByTrade[vote.trade_id] = [];
+          votesByTrade[vote.trade_id].push(vote);
+        });
+      }
+
+      renderTradeForm();
+      renderSharedTrades();
+      const full = members.length === Number(activeLeague.team_count);
+      setStatus("Shared trade review: " + activeLeague.name + ". " + members.length + " of " + activeLeague.team_count + " teams joined." +
+        (full ? " Trades and votes are synced online." : " Trade submission unlocks when all teams have joined."));
+
+      if (channel) {
+        await client.removeChannel(channel);
+        channel = null;
+      }
+      channel = client.channel("ff-trades-" + leagueId)
+        .on("postgres_changes", { event: "*", schema: "public", table: "league_trades", filter: "league_id=eq." + leagueId }, function () {
+          if (activeLeagueId === leagueId) queueReload(leagueId);
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "league_trade_votes" }, function () {
+          if (activeLeagueId === leagueId) queueReload(leagueId);
+        })
+        .subscribe();
+    } catch (error) {
+      setStatus(error.message || "Could not load shared trade review.", true);
+      tradeRows = [];
+      votesByTrade = {};
+      activeLeague = null;
+      currentMember = null;
+      members = [];
+      renderTradeForm();
+      renderSharedTrades();
+    } finally {
+      loading = false;
+      if (reloadQueued) {
+        reloadQueued = false;
+        const nextLeagueId = queuedLeagueId || activeLeagueId;
+        queuedLeagueId = null;
+        loadTrades(nextLeagueId);
+      }
+    }
+  }
+
+  function queueReload(leagueId) {
+    if (loading) { reloadQueued = true; return; }
+    loadTrades(leagueId);
+  }
+
+  window.submitTrade = async function () {
+    if (!activeLeague || !currentMember) return alert("Choose a league you belong to first.");
+    if (members.length !== Number(activeLeague.team_count)) return alert("All teams must join before trades can be submitted.");
+    const teamA = document.getElementById("tradeA").value;
+    const teamB = document.getElementById("tradeB").value;
+    const assetsA = document.getElementById("sendA").value.trim();
+    const assetsB = document.getElementById("sendB").value.trim();
+    const reason = document.getElementById("tradeReason").value.trim();
+    if (!teamA || !teamB || teamA === teamB) return alert("Choose two different teams.");
+    if (currentMember.id !== teamA && currentMember.id !== teamB) return alert("You can only submit a trade involving your own team.");
+    if (!assetsA || !assetsB) return alert("Enter the assets both teams are sending.");
+    const client = await getClientAndUser();
+    const result = await client.from("league_trades").insert({
+      league_id: activeLeagueId,
+      team_a_member_id: teamA,
+      team_b_member_id: teamB,
+      assets_a: assetsA,
+      assets_b: assetsB,
+      reason: reason || null,
+      status: "open",
+      created_by: currentUser.id
+    }).select("id").single();
+    if (result.error) return alert("Trade was not saved: " + result.error.message);
+    ["sendA", "sendB", "tradeReason"].forEach(function (id) { document.getElementById(id).value = ""; });
+    await loadTrades(activeLeagueId);
+    await writeTradeAudit("trade_submitted", { trade_id: result.data ? result.data.id : null });
+  };
+
+  async function writeTradeAudit(action, details) {
+    try {
+      const client = window.ffSupabase;
+      if (!client || !currentUser || !activeLeagueId) return;
+      const result = await client.from("league_audit_log").insert({
+        league_id: activeLeagueId,
+        actor_user_id: currentUser.id,
+        action: action,
+        details: details || {}
+      });
+      if (result.error) console.warn("Trade audit entry was not saved:", result.error.message);
+    } catch (error) {
+      console.warn("Trade audit entry was not saved:", error.message || error);
+    }
+  }
+
+  window.voteTrade = async function (tradeId, decision) {
+    if (!currentMember || (decision !== "approve" && decision !== "reject")) return;
+    const trade = tradeRows.find(function (item) { return item.id === tradeId; });
+    if (!trade) return alert("That trade could not be found. Refresh the trade list.");
+    if (currentMember.id === trade.team_a_member_id || currentMember.id === trade.team_b_member_id) return alert("Teams involved in a trade cannot vote on it.");
+    const info = tradeOutcome(trade);
+    if (info.outcome !== "open") return alert("Voting on this trade is closed.");
+    if (info.votes.some(function (vote) { return vote.voter_member_id === currentMember.id; })) return alert("Your team has already voted.");
+    const client = await getClientAndUser();
+    const result = await client.from("league_trade_votes").insert({
+      trade_id: tradeId,
+      voter_member_id: currentMember.id,
+      vote: decision
+    });
+    if (result.error) return alert("Your vote was not saved: " + result.error.message);
+    await writeTradeAudit("trade_vote", { trade_id: tradeId, vote: decision });
+    await loadTrades(activeLeagueId);
+  };
+
+  window.decideTrade = async function (tradeId, decision) {
+    if (!currentMember || !currentMember.is_chosen_one) return alert("Only The Chosen One can resolve a tied trade.");
+    if (decision !== "approved" && decision !== "rejected") return;
+    const trade = tradeRows.find(function (item) { return item.id === tradeId; });
+    if (!trade || tradeOutcome(trade).outcome !== "tied") return alert("Only a tied trade can receive a Chosen One decision.");
+    const note = (prompt("Written reason for the tie-break (at least 10 characters):") || "").trim();
+    if (note.length < 10) return alert("A written reason of at least 10 characters is required.");
+    const client = await getClientAndUser();
+    const result = await client.from("league_trades").update({
+      decision: decision,
+      decision_note: note,
+      status: "decided",
+      updated_at: new Date().toISOString()
+    }).eq("id", tradeId).eq("league_id", activeLeagueId);
+    if (result.error) return alert("The decision was not saved: " + result.error.message);
+    await writeTradeAudit("trade_tie_decision", { trade_id: tradeId, decision: decision, rationale: note });
+    await loadTrades(activeLeagueId);
+  };
+
+  if (leagueSelect) leagueSelect.addEventListener("change", function () { loadTrades(leagueSelect.value); });
+  window.addEventListener("ff:auth-ready", function () {
+    if (leagueSelect && leagueSelect.value) loadTrades(leagueSelect.value);
+  });
+  window.addEventListener("ff:auth-state-changed", function () {
+    if (leagueSelect && leagueSelect.value) loadTrades(leagueSelect.value);
+  });
+  if (window.ffSupabase && leagueSelect && leagueSelect.value) loadTrades(leagueSelect.value);
+  else setStatus("Sign in and select one of your leagues in Draft Room to load shared trades.");
+})();
+
+</script>
 </body>
 </html>
