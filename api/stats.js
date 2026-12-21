@@ -4,7 +4,7 @@
 const GITHUB_API =
   "https://api.github.com/repos/nflverse/nflverse-data/releases/tags/";
 
-const CACHE_MS = 0;
+const CACHE_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30000;
 const MAX_CSV_BYTES = 80 * 1024 * 1024;
 
