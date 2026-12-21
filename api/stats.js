@@ -70,7 +70,9 @@ async function getReleaseAsset(tag, filename) {
   try {
     release = JSON.parse(releaseText);
   } catch {
-    throw new Error(`GitHub returned invalid release information for ${tag}.`);
+    throw new Error(
+      `GitHub returned invalid release information for ${tag}.`
+    );
   }
 
   const asset = (release.assets || []).find(
@@ -216,10 +218,9 @@ async function loadSeason(season) {
       "stats_player",
       `stats_player_week_${season}.csv`
     ),
-   downloadCSV(
-  "schedules",
-  "games.csv"
-)
+    downloadCSV(
+      "schedules",
+      "games.csv"
     )
   ]);
 
@@ -227,7 +228,9 @@ async function loadSeason(season) {
   const scheduleRows = parseCSV(scheduleCsv);
 
   if (!playerRows.length) {
-    throw new Error("The weekly player-stat file contained no rows.");
+    throw new Error(
+      "The weekly player-stat file contained no rows."
+    );
   }
 
   const games = new Map();
