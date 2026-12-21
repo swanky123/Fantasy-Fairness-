@@ -198,11 +198,11 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
   </div>
   <div class="card span12" id="ffWaiverClaimsCard">
     <h3>Shared Waiver Claims</h3>
-    <p class="small">Submit a claim for your own team. The Chosen One can record an approval or denial. Claim decisions are shared; adding players to rosters is not automated yet.</p>
+    <p class="small">Submit a claim for your own team. The Chosen One can record an approval or denial. Approved claims automatically update the shared team rosters.</p>
     <div class="grid">
       <div class="card span6">
         <div class="field"><label for="ffWaiverPlayer">Player to claim</label><select id="ffWaiverPlayer"><option value="">Loading available players...</option></select></div>
-        <div class="field"><label for="ffWaiverDrop">Player to drop (optional)</label><input id="ffWaiverDrop" placeholder="Player name to drop"></div>
+        <div class="field"><label for="ffWaiverDrop">Player to drop (optional)</label><select id="ffWaiverDrop"><option value="">No player to drop</option></select></div>
         <div class="field"><label for="ffWaiverBid">FAAB bid (use 0 for rolling waivers)</label><input id="ffWaiverBid" type="number" min="0" step="1" value="0"></div>
         <button class="btn" id="ffSubmitWaiverClaim" type="button">Submit waiver claim</button>
       </div>
@@ -1817,11 +1817,15 @@ ffInit();
         .order("overall_pick", { ascending: true });
       if (pickResult.error) throw pickResult.error;
 
+      const rosterItemsByMember = new Map();
+      cloudMembers.forEach(function (member) { rosterItemsByMember.set(member.id, []); });
       picks = (pickResult.data || []).map(function (pick) {
         const teamIndex = cloudMembers.findIndex(function (member) { return member.id === pick.team_member_id; });
         if (teamIndex < 0) return null;
         const team = teams[teamIndex];
-        if (team) team.roster.push(pick.player_name);
+        const rosterItems = rosterItemsByMember.get(pick.team_member_id) || [];
+        rosterItems.push({ player_id: String(pick.player_id), player_name: pick.player_name });
+        rosterItemsByMember.set(pick.team_member_id, rosterItems);
         return {
           dbId: pick.id,
           team: teamIndex,
@@ -1835,6 +1839,24 @@ ffInit();
         };
       }).filter(Boolean);
 
+      const transactionResult = await client.from("league_roster_transactions")
+        .select("id, team_member_id, player_id, player_name, move_type, created_at")
+        .eq("league_id", leagueId).order("created_at", { ascending: true });
+      if (transactionResult.error) throw transactionResult.error;
+      (transactionResult.data || []).forEach(function (move) {
+        const rosterItems = rosterItemsByMember.get(move.team_member_id);
+        if (!rosterItems) return;
+        if (move.move_type === "drop") {
+          const index = rosterItems.findIndex(function (item) { return String(item.player_id) === String(move.player_id); });
+          if (index >= 0) rosterItems.splice(index, 1);
+        } else if (move.move_type === "add" && !rosterItems.some(function (item) { return String(item.player_id) === String(move.player_id); })) {
+          rosterItems.push({ player_id: String(move.player_id), player_name: move.player_name });
+        }
+      });
+      teams.forEach(function (team) {
+        team.roster = (rosterItemsByMember.get(team.id) || []).map(function (item) { return item.player_name; });
+      });
+
       cloudReady = true;
       if (draftRealtimeChannel) {
         await client.removeChannel(draftRealtimeChannel);
@@ -1846,6 +1868,11 @@ ffInit();
           schema: "public",
           table: "league_draft_picks",
           filter: "league_id=eq." + leagueId
+        }, function () {
+          if (!cloudLoading && cloudLeague && cloudLeague.id === leagueId) loadSelectedLeague(leagueId);
+        })
+        .on("postgres_changes", {
+          event: "*", schema: "public", table: "league_roster_transactions", filter: "league_id=eq." + leagueId
         }, function () {
           if (!cloudLoading && cloudLeague && cloudLeague.id === leagueId) loadSelectedLeague(leagueId);
         })
@@ -1980,6 +2007,7 @@ ffInit();
 
   window.addEventListener("ff:auth-ready", function () { loadDraftLeagues(); });
   window.addEventListener("ff:auth-state-changed", function () { loadDraftLeagues(); });
+  window.addEventListener("ff:roster-updated", function () { if (selector && selector.value) loadSelectedLeague(selector.value); });
   if (window.ffSupabase) loadDraftLeagues();
   else setStatus("Sign in, then choose one of your leagues to load its shared draft.");
 })();
@@ -2566,6 +2594,29 @@ ffInit();
       .map(function (player) { return '<option value="' + esc(player.id) + '" data-name="' + esc(player.name) + '">' + esc(player.name) + ' · ' + esc(player.pos || "") + ' · ' + esc(player.team || "FA") + '</option>'; }).join("");
     if (previous) playerSelect.value = previous;
   }
+  async function populateDropPlayers() {
+    const dropSelect = document.getElementById("ffWaiverDrop");
+    if (!dropSelect || !currentMember || !activeLeagueId) return;
+    const previous = dropSelect.value;
+    const client = await clientAndUser();
+    const picksResult = await client.from("league_draft_picks")
+      .select("player_id, player_name").eq("league_id", activeLeagueId).eq("team_member_id", currentMember.id);
+    if (picksResult.error) throw picksResult.error;
+    const movesResult = await client.from("league_roster_transactions")
+      .select("player_id, player_name, move_type, created_at").eq("league_id", activeLeagueId)
+      .eq("team_member_id", currentMember.id).order("created_at", {ascending:true});
+    if (movesResult.error) throw movesResult.error;
+    const roster = new Map();
+    (picksResult.data || []).forEach(function (p) { roster.set(String(p.player_id), p.player_name); });
+    (movesResult.data || []).forEach(function (move) {
+      if (move.move_type === "drop") roster.delete(String(move.player_id));
+      else roster.set(String(move.player_id), move.player_name);
+    });
+    dropSelect.innerHTML = '<option value="">No player to drop</option>' + Array.from(roster.entries())
+      .map(function (entry) { return '<option value="' + esc(entry[0]) + '" data-name="' + esc(entry[1]) + '">' + esc(entry[1]) + '</option>'; }).join("");
+    if (previous) dropSelect.value = previous;
+  }
+
   function renderClaims() {
     if (!claimRows.length) {
       claimList.textContent = "No waiver claims have been submitted for this league.";
@@ -2618,6 +2669,7 @@ ffInit();
         document.getElementById("waiverSaveStatus").textContent = "Shared league settings loaded from Supabase.";
       }
       populatePlayers();
+      await populateDropPlayers();
       submitButton.disabled = false;
       setStatus("Synced for " + currentMember.team_name + ". " + (chosenOne ? "You can review pending claims." : "You can submit claims for your team."));
       if (settingsChannel) { await client.removeChannel(settingsChannel); settingsChannel = null; }
@@ -2667,7 +2719,10 @@ ffInit();
     const option = playerSelect.options[playerSelect.selectedIndex];
     const playerId = playerSelect.value;
     const playerName = option && option.dataset ? option.dataset.name : "";
-    const dropName = document.getElementById("ffWaiverDrop").value.trim();
+    const dropSelect = document.getElementById("ffWaiverDrop");
+    const dropPlayerId = dropSelect.value || null;
+    const dropOption = dropSelect.options[dropSelect.selectedIndex];
+    const dropName = dropOption && dropOption.dataset ? (dropOption.dataset.name || "") : "";
     const bid = Number(document.getElementById("ffWaiverBid").value || 0);
     if (!playerId || !playerName) return alert("Choose a player to claim.");
     if (!Number.isInteger(bid) || bid < 0) return alert("Enter a whole-number FAAB bid of 0 or more.");
@@ -2676,12 +2731,20 @@ ffInit();
       const client = await clientAndUser();
       const drafted = await client.from("league_draft_picks").select("player_id").eq("league_id", activeLeagueId);
       if (drafted.error) throw drafted.error;
-      if ((drafted.data || []).some(function (p) { return String(p.player_id) === String(playerId); })) throw new Error("That player is already on a drafted roster.");
+      const moves = await client.from("league_roster_transactions").select("player_id, move_type, created_at").eq("league_id", activeLeagueId).order("created_at", {ascending:true});
+      if (moves.error) throw moves.error;
+      const currentOwned = new Set((drafted.data || []).map(function (p) { return String(p.player_id); }));
+      (moves.data || []).forEach(function (move) {
+        if (move.move_type === "drop") currentOwned.delete(String(move.player_id));
+        else currentOwned.add(String(move.player_id));
+      });
+      if (currentOwned.has(String(playerId))) throw new Error("That player is already on a team roster.");
       const result = await client.from("league_waiver_claims").insert({
         league_id: activeLeagueId,
         team_member_id: currentMember.id,
         player_id: String(playerId),
         player_name: playerName,
+        drop_player_id: dropPlayerId,
         drop_player_name: dropName || null,
         bid_amount: bid,
         status: "pending"
@@ -2697,18 +2760,28 @@ ffInit();
   window.ffSetWaiverClaimStatus = async function (claimId, nextStatus) {
     if (!chosenOne || !currentMember) return alert("Only The Chosen One can decide waiver claims.");
     if (nextStatus !== "approved" && nextStatus !== "denied") return;
-    if (!confirm("Record this waiver claim as " + nextStatus + "? This records the decision but does not automatically change team rosters.")) return;
+    const message = nextStatus === "approved"
+      ? "Approve this claim and automatically update the team's roster?"
+      : "Deny this waiver claim?";
+    if (!confirm(message)) return;
     try {
       const client = await clientAndUser();
-      const result = await client.from("league_waiver_claims").update({status:nextStatus})
-        .eq("id", claimId).eq("league_id", activeLeagueId).eq("status", "pending");
-      if (result.error) throw result.error;
-      const audit = await client.from("league_audit_log").insert({
-        league_id: activeLeagueId, actor_user_id: currentUser.id,
-        action: "waiver_claim_" + nextStatus, details: {claim_id:claimId}
-      });
-      if (audit.error) console.warn("Waiver decision audit entry was not saved:", audit.error.message);
+      if (nextStatus === "approved") {
+        const result = await client.rpc("apply_waiver_claim", {p_claim_id: claimId});
+        if (result.error) throw result.error;
+      } else {
+        const result = await client.from("league_waiver_claims").update({status:"denied"})
+          .eq("id", claimId).eq("league_id", activeLeagueId).eq("status", "pending");
+        if (result.error) throw result.error;
+        const audit = await client.from("league_audit_log").insert({
+          league_id: activeLeagueId, actor_user_id: currentUser.id,
+          action: "waiver_claim_denied", details: {claim_id:claimId}
+        });
+        if (audit.error) console.warn("Waiver denial audit entry was not saved:", audit.error.message);
+      }
       await loadWaivers(activeLeagueId);
+      window.dispatchEvent(new CustomEvent("ff:roster-updated"));
+      alert(nextStatus === "approved" ? "Claim approved. The player's roster has been updated for the league." : "Waiver claim denied.");
     } catch (error) { alert("The waiver decision was not saved: " + (error.message || error)); }
   };
   if (leagueSelect) leagueSelect.addEventListener("change", function () { loadWaivers(leagueSelect.value); });
