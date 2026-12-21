@@ -866,8 +866,8 @@ function clearAllData() {
   location.reload();
 }
 
-/* ---------- leagues: creator joins automatically, unique League IDs ---------- */
-function createLeague() {
+/* ---------- leagues: creator joins automatically, saved to Supabase ---------- */
+async function createLeague() {
   const name = ffById("newLeagueName").value.trim();
   const teamCount = Number(ffById("newLeagueTeams").value);
   const scoring = ffById("newLeagueScoring").value;
@@ -884,19 +884,66 @@ function createLeague() {
     return;
   }
 
-  let code;
-  do {
-    code = "FF-" + Math.floor(100000 + Math.random() * 900000);
-  } while (leagues.some(function (l) { return l.code === code; }));
+  if (!window.ffSupabase) {
+    alert("Supabase is not connected. Please refresh the page.");
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await window.ffSupabase.auth.getUser();
+
+  if (userError || !userData.user) {
+    alert("Please sign in before creating a league.");
+    return;
+  }
+
+  const code = "FF-" + Math.floor(100000 + Math.random() * 900000);
+
+  const { data: newLeague, error: leagueError } =
+    await window.ffSupabase
+      .from("leagues")
+      .insert({
+        name: name,
+        code: code,
+        created_by: userData.user.id,
+        team_count: teamCount,
+        scoring_format: scoring,
+        draft_type: draft,
+        visibility: access,
+        status: "active"
+      })
+      .select()
+      .single();
+
+  if (leagueError) {
+    console.error("League creation error:", leagueError);
+    alert("Could not create league: " + leagueError.message);
+    return;
+  }
+
+  const { error: memberError } = await window.ffSupabase
+    .from("league_members")
+    .insert({
+      league_id: newLeague.id,
+      user_id: userData.user.id,
+      team_name: "Team 1",
+      is_chosen_one: true
+    });
+
+  if (memberError) {
+    console.error("League membership error:", memberError);
+    alert("The league was created, but joining it failed: " + memberError.message);
+    return;
+  }
 
   leagues.push({
-    id: Date.now(),
-    code: code,
-    name: name,
-    teams: teamCount,
-    scoring: scoring,
-    draft: draft,
-    access: access,
+    id: newLeague.id,
+    code: newLeague.code,
+    name: newLeague.name,
+    teams: newLeague.team_count,
+    scoring: newLeague.scoring_format,
+    draft: newLeague.draft_type,
+    access: newLeague.visibility,
     members: 1,
     joined: true
   });
@@ -910,8 +957,9 @@ function createLeague() {
   renderDashboard();
   renderAudit();
 
-  alert("Your league was created successfully! Share this League ID: " + code);
+  alert("League created successfully! Share this League ID: " + code);
 }
+
 
 /* ---------- draft ---------- */
 function renderPlayers() {
