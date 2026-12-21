@@ -4,7 +4,7 @@
 const GITHUB_API =
   "https://api.github.com/repos/nflverse/nflverse-data/releases/tags/";
 
-const CACHE_MS = 15 * 60 * 1000;
+const CACHE_MS = 0;
 const FETCH_TIMEOUT_MS = 30000;
 const MAX_CSV_BYTES = 80 * 1024 * 1024;
 
@@ -370,9 +370,10 @@ async function loadSeason(season) {
 }
 
 module.exports = async function statsHandler(req, res) {
-  res.setHeader(
-    "Cache-Control",
-    "s-maxage=900, stale-while-revalidate=1800"
+res.setHeader(
+  "Cache-Control",
+  "no-store, no-cache, must-revalidate"
+);
   );
 
   if (req.method !== "GET") {
