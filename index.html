@@ -961,6 +961,8 @@ async function createLeague() {
 }
 
 
+
+
 /* ---------- public league directory: load from Supabase ---------- */
 async function renderPublicLeagues() {
   const directory = ffById("publicLeagueDirectory");
@@ -989,6 +991,9 @@ async function renderPublicLeagues() {
     return;
   }
 
+  const { data: userData } = await window.ffSupabase.auth.getUser();
+  const userId = userData && userData.user ? userData.user.id : null;
+
   const publicLeagues = (data || []).filter(function (league) {
     return [
       league.name,
@@ -1003,7 +1008,42 @@ async function renderPublicLeagues() {
     return;
   }
 
-  directory.innerHTML = publicLeagues.map(function (league) {
+  const cards = await Promise.all(publicLeagues.map(async function (league) {
+    const { count, error: countError } = await window.ffSupabase
+      .from("league_members")
+      .select("id", { count: "exact", head: true })
+      .eq("league_id", league.id);
+
+    if (countError) console.error("Member count error:", countError);
+
+    let joined = false;
+
+    if (userId) {
+      const { data: membership } = await window.ffSupabase
+        .from("league_members")
+        .select("id")
+        .eq("league_id", league.id)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      joined = !!membership;
+    }
+
+    const members = countError ? "—" : (count || 0);
+    const full = !countError && members >= league.team_count;
+
+    let button = "";
+
+    if (!userId) {
+      button = '<button class="btn" onclick="switchTab(\'settings\')">Sign in to join</button>';
+    } else if (joined) {
+      button = '<button class="btn secondary" disabled>Already Joined</button>';
+    } else if (full) {
+      button = '<button class="btn secondary" disabled>League Full</button>';
+    } else {
+      button = '<button class="btn" onclick="joinLeague(\'' + league.id + '\')">Join League</button>';
+    }
+
     return `
       <div class="directory-card">
         <h4>${ffEsc(league.name)}</h4>
@@ -1012,11 +1052,94 @@ async function renderPublicLeagues() {
           <span class="pill">${league.team_count} teams</span>
           <span class="pill">${ffEsc(league.scoring_format)}</span>
           <span class="pill">${ffEsc(league.draft_type)} draft</span>
-          <span class="pill">Active</span>
+          <span class="pill">${members}/${league.team_count} members</span>
         </div>
+        <div class="actions">${button}</div>
       </div>
     `;
-  }).join("");
+  }));
+
+  directory.innerHTML = cards.join("");
+}
+
+/* ---------- join a shared Supabase league ---------- */
+async function joinLeague(id) {
+  if (!window.ffSupabase) {
+    alert("Supabase is not connected. Please refresh.");
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await window.ffSupabase.auth.getUser();
+
+  if (userError || !userData.user) {
+    alert("Please sign in before joining a league.");
+    return;
+  }
+
+  const userId = userData.user.id;
+
+  const { data: league, error: leagueError } = await window.ffSupabase
+    .from("leagues")
+    .select("id, name, team_count, visibility, status")
+    .eq("id", id)
+    .single();
+
+  if (leagueError || !league) {
+    alert("Could not find that league.");
+    return;
+  }
+
+  if (league.visibility !== "public" || league.status !== "active") {
+    alert("This league is not available to join.");
+    return;
+  }
+
+  const { data: existing } = await window.ffSupabase
+    .from("league_members")
+    .select("id")
+    .eq("league_id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (existing) {
+    alert("You have already joined this league.");
+    await renderPublicLeagues();
+    return;
+  }
+
+  const { count, error: countError } = await window.ffSupabase
+    .from("league_members")
+    .select("id", { count: "exact", head: true })
+    .eq("league_id", id);
+
+  if (countError) {
+    alert("Could not check league capacity: " + countError.message);
+    return;
+  }
+
+  if (count >= league.team_count) {
+    alert("This league is full.");
+    await renderPublicLeagues();
+    return;
+  }
+
+  const { error: joinError } = await window.ffSupabase
+    .from("league_members")
+    .insert({
+      league_id: id,
+      user_id: userId,
+      team_name: "Team " + (count + 1),
+      is_chosen_one: false
+    });
+
+  if (joinError) {
+    alert("Could not join league: " + joinError.message);
+    return;
+  }
+
+  alert("You successfully joined " + league.name + "!");
+  await renderPublicLeagues();
 }
 
 /* ---------- draft ---------- */
