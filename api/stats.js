@@ -216,9 +216,10 @@ async function loadSeason(season) {
       "stats_player",
       `stats_player_week_${season}.csv`
     ),
-    downloadCSV(
-      "schedules",
-      "schedules.csv"
+   downloadCSV(
+  "schedules",
+  "games.csv"
+)
     )
   ]);
 
