@@ -2291,5 +2291,231 @@ ffInit();
 })();
 
 </script>
+
+
+<script>
+/* ---------- Supabase shared integrity center ---------- */
+(function () {
+  "use strict";
+
+  const leagueSelect = document.getElementById("ffDraftLeague");
+  const reportsBox = document.getElementById("reports");
+  const auditBox = document.getElementById("audit");
+  if (!reportsBox || !auditBox) return;
+
+  let activeLeagueId = null;
+  let currentUser = null;
+  let currentMember = null;
+  let members = [];
+  let reportRows = [];
+  let auditRows = [];
+  let channel = null;
+  let loading = false;
+  let reloadQueued = false;
+
+  const status = document.createElement("div");
+  status.id = "ffIntegrityCloudStatus";
+  status.className = "small";
+  status.style.margin = "8px 0 12px";
+  reportsBox.parentNode.insertBefore(status, reportsBox);
+
+  function setStatus(message, isError) {
+    status.textContent = message;
+    status.style.color = isError ? "#b42318" : "";
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>\"']/g, function (ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[ch];
+    });
+  }
+
+  function formatDate(value) {
+    if (!value) return "Date unavailable";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "Date unavailable" : date.toLocaleString();
+  }
+
+  async function getClientAndUser() {
+    const client = window.ffSupabase;
+    if (!client) throw new Error("Account connection is not ready. Refresh after signing in.");
+    const result = await client.auth.getUser();
+    if (result.error) throw result.error;
+    if (!result.data || !result.data.user) throw new Error("Sign in to use the Integrity Center.");
+    currentUser = result.data.user;
+    return client;
+  }
+
+  async function writeAudit(action, details) {
+    try {
+      const client = window.ffSupabase;
+      if (!client || !currentUser || !activeLeagueId) return;
+      const result = await client.from("league_audit_log").insert({
+        league_id: activeLeagueId,
+        actor_user_id: currentUser.id,
+        action: action,
+        details: details || {}
+      });
+      if (result.error) console.warn("Integrity audit entry was not saved:", result.error.message);
+    } catch (error) {
+      console.warn("Integrity audit entry was not saved:", error.message || error);
+    }
+  }
+
+  function renderReports() {
+    if (!reportRows.length) {
+      reportsBox.textContent = "No reports are visible to your account in this league. Reports are allegations, not findings.";
+      return;
+    }
+    reportsBox.innerHTML = reportRows.map(function (report) {
+      const statusText = report.status || "submitted";
+      let controls = "";
+      if (currentMember && currentMember.is_chosen_one && statusText !== "reviewed") {
+        controls = '<div class="actions" style="margin-top:10px">' +
+          '<button class="btn secondary" onclick="reviewIntegrityReport(\'' + esc(report.id) + '\')">Record review decision</button></div>';
+      }
+      return '<div class="card" style="margin-bottom:10px"><div class="row"><b>' + esc(report.report_type) +
+        '</b><span class="pill warn">' + esc(statusText) + '</span></div><div class="small">' +
+        esc(report.teams_involved || "Teams not specified") + ' · Filed ' + esc(formatDate(report.created_at)) +
+        '</div><p style="white-space:pre-wrap">' + esc(report.details) + '</p>' +
+        (report.decision_note ? '<div class="notice" style="margin-top:8px">Decision: ' + esc(report.decision || "Reviewed") +
+          '<br>Reason: ' + esc(report.decision_note) + '</div>' : '') + controls + '</div>';
+    }).join("");
+  }
+
+  function renderAudit() {
+    if (!auditRows.length) {
+      auditBox.textContent = "No shared audit entries recorded for this league yet.";
+      return;
+    }
+    auditBox.innerHTML = auditRows.map(function (entry) {
+      let details = "";
+      try { details = typeof entry.details === "string" ? entry.details : JSON.stringify(entry.details || {}); }
+      catch (_) { details = ""; }
+      return '<div style="padding:7px 0;border-bottom:1px solid var(--line)"><b>' + esc(entry.action || "League action") +
+        '</b><div class="small">' + esc(formatDate(entry.created_at)) + '</div>' +
+        (details && details !== "{}" ? '<div class="small">' + esc(details) + '</div>' : '') + '</div>';
+    }).join("");
+  }
+
+  async function loadIntegrity(leagueId) {
+    if (!leagueId) return;
+    if (loading) { reloadQueued = true; return; }
+    loading = true;
+    activeLeagueId = leagueId;
+    setStatus("Loading shared integrity reports and audit log...");
+    try {
+      const client = await getClientAndUser();
+      const memberResult = await client.from("league_members")
+        .select("id, league_id, user_id, team_name, is_chosen_one")
+        .eq("league_id", leagueId);
+      if (memberResult.error) throw memberResult.error;
+      members = memberResult.data || [];
+      currentMember = members.find(function (member) { return member.user_id === currentUser.id; }) || null;
+      if (!currentMember) throw new Error("Your account is not a member of this league.");
+
+      const reportResult = await client.from("league_integrity_reports")
+        .select("id, league_id, report_type, teams_involved, details, status, decision, decision_note, created_by, created_at, updated_at")
+        .eq("league_id", leagueId)
+        .order("created_at", { ascending: false });
+      if (reportResult.error) throw reportResult.error;
+      reportRows = reportResult.data || [];
+
+      const auditResult = await client.from("league_audit_log")
+        .select("id, actor_user_id, action, details, created_at")
+        .eq("league_id", leagueId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (auditResult.error) throw auditResult.error;
+      auditRows = auditResult.data || [];
+
+      renderReports();
+      renderAudit();
+      setStatus("Integrity Center synced for this league. " + (currentMember.is_chosen_one
+        ? "You can review reports as The Chosen One."
+        : "Reports are visible only to their reporter and The Chosen One."));
+
+      if (channel) { await client.removeChannel(channel); channel = null; }
+      channel = client.channel("ff-integrity-" + leagueId)
+        .on("postgres_changes", { event: "*", schema: "public", table: "league_integrity_reports", filter: "league_id=eq." + leagueId }, function () {
+          if (activeLeagueId === leagueId) loadIntegrity(leagueId);
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "league_audit_log", filter: "league_id=eq." + leagueId }, function () {
+          if (activeLeagueId === leagueId) loadIntegrity(leagueId);
+        })
+        .subscribe();
+    } catch (error) {
+      reportRows = [];
+      auditRows = [];
+      renderReports();
+      renderAudit();
+      setStatus(error.message || "Could not load the Integrity Center.", true);
+    } finally {
+      loading = false;
+      if (reloadQueued) {
+        reloadQueued = false;
+        loadIntegrity(activeLeagueId);
+      }
+    }
+  }
+
+  window.fileReport = async function () {
+    if (!activeLeagueId || !currentMember) return alert("Choose one of your leagues in Draft Room first.");
+    const type = document.getElementById("reportType").value;
+    const teamsText = document.getElementById("reportTeams").value.trim();
+    const details = document.getElementById("reportDetails").value.trim();
+    if (!details) return alert("Describe the concern before filing.");
+    if (details.length < 15) return alert("Please provide at least 15 characters so the concern can be understood.");
+    const client = await getClientAndUser();
+    const result = await client.from("league_integrity_reports").insert({
+      league_id: activeLeagueId,
+      report_type: type,
+      teams_involved: teamsText || null,
+      details: details,
+      status: "submitted",
+      created_by: currentUser.id
+    }).select("id").single();
+    if (result.error) return alert("Report was not saved: " + result.error.message);
+    document.getElementById("reportTeams").value = "";
+    document.getElementById("reportDetails").value = "";
+    await writeAudit("integrity_report_submitted", { report_id: result.data.id, report_type: type });
+    await loadIntegrity(activeLeagueId);
+    alert("Your report was submitted. It is an allegation, not a finding.");
+  };
+
+  window.reviewIntegrityReport = async function (reportId) {
+    if (!currentMember || !currentMember.is_chosen_one) return alert("Only The Chosen One can record a review decision.");
+    const report = reportRows.find(function (item) { return item.id === reportId; });
+    if (!report) return alert("That report could not be found. Refresh the page.");
+    const decision = (prompt("Enter the review outcome (for example: no violation, warning, or rule enforcement):") || "").trim();
+    if (decision.length < 3) return alert("Enter a review outcome.");
+    const rationale = (prompt("Enter the written reason (at least 15 characters):") || "").trim();
+    if (rationale.length < 15) return alert("A written reason of at least 15 characters is required.");
+    const client = await getClientAndUser();
+    const result = await client.from("league_integrity_reports").update({
+      status: "reviewed",
+      decision: decision,
+      decision_note: rationale,
+      updated_at: new Date().toISOString()
+    }).eq("id", reportId).eq("league_id", activeLeagueId);
+    if (result.error) return alert("The review decision was not saved: " + result.error.message);
+    await writeAudit("integrity_report_reviewed", { report_id: reportId, decision: decision, rationale: rationale });
+    await loadIntegrity(activeLeagueId);
+  };
+
+  if (leagueSelect) {
+    leagueSelect.addEventListener("change", function () { loadIntegrity(leagueSelect.value); });
+  }
+  window.addEventListener("ff:auth-ready", function () {
+    if (leagueSelect && leagueSelect.value) loadIntegrity(leagueSelect.value);
+  });
+  window.addEventListener("ff:auth-state-changed", function () {
+    if (leagueSelect && leagueSelect.value) loadIntegrity(leagueSelect.value);
+  });
+  if (window.ffSupabase && leagueSelect && leagueSelect.value) loadIntegrity(leagueSelect.value);
+  else setStatus("Sign in and select one of your leagues in Draft Room to load shared reports and audit history.");
+})();
+</script>
+
 </body>
 </html>
