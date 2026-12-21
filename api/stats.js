@@ -27,7 +27,7 @@ async function fetchText(url, sourceName) {
 
     if (!response.ok) {
       throw new Error(
-        `${sourceName} returned HTTP ${response.status}: ${url}`
+        `${sourceName} returned HTTP ${response.status}.`
       );
     }
 
@@ -58,10 +58,8 @@ async function fetchText(url, sourceName) {
 }
 
 async function getReleaseAsset(tag, filename) {
-  const releaseUrl = `${GITHUB_API}${tag}`;
-
   const releaseText = await fetchText(
-    releaseUrl,
+    `${GITHUB_API}${tag}`,
     `GitHub release lookup (${tag})`
   );
 
@@ -71,7 +69,7 @@ async function getReleaseAsset(tag, filename) {
     release = JSON.parse(releaseText);
   } catch {
     throw new Error(
-      `GitHub returned invalid release information for ${tag}.`
+      `Invalid GitHub release information for ${tag}.`
     );
   }
 
@@ -81,7 +79,7 @@ async function getReleaseAsset(tag, filename) {
 
   if (!asset || !asset.browser_download_url) {
     throw new Error(
-      `File ${filename} was not found in the GitHub release ${tag}.`
+      `File ${filename} was not found in release ${tag}.`
     );
   }
 
@@ -91,10 +89,7 @@ async function getReleaseAsset(tag, filename) {
 async function downloadCSV(tag, filename) {
   const url = await getReleaseAsset(tag, filename);
 
-  return fetchText(
-    url,
-    `NFL statistics file ${filename}`
-  );
+  return fetchText(url, filename);
 }
 
 function parseCSV(input) {
@@ -158,6 +153,19 @@ function n(row, key) {
   return Number.isFinite(value) ? value : 0;
 }
 
+function firstNumber(row, keys) {
+  for (const key of keys) {
+    if (
+      row[key] !== undefined &&
+      row[key] !== ""
+    ) {
+      return n(row, key);
+    }
+  }
+
+  return 0;
+}
+
 function scorePlayer(row, receptionPoints) {
   return (
     n(row, "passing_yards") * 0.04 +
@@ -197,12 +205,12 @@ function scoreDefense(stats, pointsAllowed) {
 
   return (
     pointsAllowedScore +
-    (stats.sacks || 0) +
-    (stats.interceptions || 0) * 2 +
-    (stats.fumbleRecoveries || 0) * 2 +
-    (stats.touchdowns || 0) * 6 +
-    (stats.safeties || 0) * 2 +
-    (stats.blocks || 0) * 2
+    stats.sacks +
+    stats.interceptions * 2 +
+    stats.fumbleRecoveries * 2 +
+    stats.touchdowns * 6 +
+    stats.safeties * 2 +
+    stats.blocks * 2
   );
 }
 
@@ -213,24 +221,32 @@ async function loadSeason(season) {
     return cached.data;
   }
 
-  const [playerCsv, scheduleCsv] = await Promise.all([
-    downloadCSV(
-      "stats_player",
-      `stats_player_week_${season}.csv`
-    ),
-    downloadCSV(
-      "schedules",
-      "games.csv"
-    )
-  ]);
+  const [playerCsv, scheduleCsv, teamCsv] =
+    await Promise.all([
+      downloadCSV(
+        "stats_player",
+        `stats_player_week_${season}.csv`
+      ),
+      downloadCSV(
+        "schedules",
+        "games.csv"
+      ),
+      downloadCSV(
+        "stats_team",
+        `stats_team_week_${season}.csv`
+      )
+    ]);
 
   const playerRows = parseCSV(playerCsv);
   const scheduleRows = parseCSV(scheduleCsv);
+  const teamRows = parseCSV(teamCsv);
 
   if (!playerRows.length) {
-    throw new Error(
-      "The weekly player-stat file contained no rows."
-    );
+    throw new Error("Weekly player statistics are empty.");
+  }
+
+  if (!teamRows.length) {
+    throw new Error("Weekly team statistics are empty.");
   }
 
   const games = new Map();
@@ -256,7 +272,6 @@ async function loadSeason(season) {
   });
 
   const weekly = new Map();
-  const defenses = new Map();
 
   playerRows.forEach(row => {
     if (Number(row.season) !== season) return;
@@ -270,55 +285,65 @@ async function loadSeason(season) {
       row.team || row.recent_team || ""
     ).trim().toUpperCase();
 
-    if (id) {
-      const key = `${week}:${id}`;
+    if (!id) return;
 
-      weekly.set(key, {
-        player_id: id,
-        week,
-        name:
-          row.player_display_name ||
-          row.player_name ||
-          "Unknown player",
-        position: row.position || "",
-        team,
-        standard: Number(scorePlayer(row, 0).toFixed(2)),
-        half_ppr: Number(scorePlayer(row, 0.5).toFixed(2)),
-        full_ppr: Number(scorePlayer(row, 1).toFixed(2))
-      });
-    }
+    const key = `${week}:${id}`;
 
-    if (team) {
-      const key = `${week}:${team}`;
+    weekly.set(key, {
+      player_id: id,
+      week,
+      name:
+        row.player_display_name ||
+        row.player_name ||
+        "Unknown player",
+      position: row.position || "",
+      team,
+      standard: Number(scorePlayer(row, 0).toFixed(2)),
+      half_ppr: Number(scorePlayer(row, 0.5).toFixed(2)),
+      full_ppr: Number(scorePlayer(row, 1).toFixed(2))
+    });
+  });
 
-      const d = defenses.get(key) || {
-        team,
-        week,
-        sacks: 0,
-        interceptions: 0,
-        fumbleRecoveries: 0,
-        touchdowns: 0,
-        safeties: 0,
-        blocks: 0
-      };
+  const teamStats = new Map();
 
-      d.sacks += n(row, "def_sacks");
-      d.interceptions += n(row, "def_interceptions");
-      d.fumbleRecoveries += n(row, "fumble_recovery_opp");
+  teamRows.forEach(row => {
+    if (Number(row.season) !== season) return;
+    if (Number(row.week) < 1) return;
+    if (String(row.season_type || "REG") !== "REG") return;
 
-      d.touchdowns +=
-        n(row, "def_tds") +
-        n(row, "special_teams_tds");
+    const team = String(row.team || "")
+      .trim()
+      .toUpperCase();
 
-      d.safeties += n(row, "def_safeties");
+    if (!team) return;
 
-      d.blocks +=
-        n(row, "def_punt_blocks") +
-        n(row, "def_fg_blocks") +
-        n(row, "def_pat_blocks");
+    const week = Number(row.week);
+    const key = `${week}:${team}`;
 
-      defenses.set(key, d);
-    }
+    teamStats.set(key, {
+      team,
+      week,
+      sacks: firstNumber(row, ["def_sacks", "sacks"]),
+      interceptions: firstNumber(
+        row,
+        ["def_interceptions", "interceptions"]
+      ),
+      fumbleRecoveries: firstNumber(
+        row,
+        ["fumble_recovery_opp", "def_fumble_recovery_opp"]
+      ),
+      touchdowns:
+        firstNumber(row, ["def_tds"]) +
+        firstNumber(row, ["special_teams_tds"]),
+      safeties: firstNumber(
+        row,
+        ["def_safeties", "def_safety"]
+      ),
+      blocks:
+        firstNumber(row, ["def_punt_blocks"]) +
+        firstNumber(row, ["def_fg_blocks"]) +
+        firstNumber(row, ["def_pat_blocks"])
+    });
   });
 
   const defenseOutput = [];
@@ -326,7 +351,7 @@ async function loadSeason(season) {
   games.forEach((pointsAllowed, key) => {
     const [weekText, team] = key.split(":");
 
-    const d = defenses.get(key) || {
+    const stats = teamStats.get(key) || {
       team,
       week: Number(weekText),
       sacks: 0,
@@ -338,7 +363,7 @@ async function loadSeason(season) {
     };
 
     const score = Number(
-      scoreDefense(d, pointsAllowed).toFixed(2)
+      scoreDefense(stats, pointsAllowed).toFixed(2)
     );
 
     defenseOutput.push({
@@ -346,7 +371,7 @@ async function loadSeason(season) {
       name: `${team} D/ST`,
       position: "D/ST",
       team,
-      week: d.week,
+      week: stats.week,
       points_allowed: pointsAllowed,
       standard: score,
       half_ppr: score,
