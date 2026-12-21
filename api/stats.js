@@ -3,6 +3,7 @@
 
 const GITHUB_API =
   "https://api.github.com/repos/nflverse/nflverse-data/releases/tags/";
+
 const CACHE_MS = 0;
 const FETCH_TIMEOUT_MS = 30000;
 const MAX_CSV_BYTES = 80 * 1024 * 1024;
@@ -272,15 +273,15 @@ async function loadSeason(season) {
     if (id) {
       const key = `${week}:${id}`;
 
-    weekly.set(key, {
-  player_id: id,
-  week,
-  name:
-    row.player_display_name ||
-    row.player_name ||
-    "Unknown player",
-  position: row.position || "",
-  team,
+      weekly.set(key, {
+        player_id: id,
+        week,
+        name:
+          row.player_display_name ||
+          row.player_name ||
+          "Unknown player",
+        position: row.position || "",
+        team,
         standard: Number(scorePlayer(row, 0).toFixed(2)),
         half_ppr: Number(scorePlayer(row, 0.5).toFixed(2)),
         full_ppr: Number(scorePlayer(row, 1).toFixed(2))
@@ -373,6 +374,7 @@ module.exports = async function statsHandler(req, res) {
     "Cache-Control",
     "no-store, no-cache, must-revalidate"
   );
+
   if (req.method !== "GET") {
     res.setHeader("Allow", "GET");
 
