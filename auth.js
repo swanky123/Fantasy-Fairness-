@@ -8,7 +8,6 @@
     return;
   }
 
-  // Avoid adding the account panel more than once.
   if (document.getElementById("ff-account-panel")) return;
 
   const style = document.createElement("style");
@@ -130,6 +129,21 @@
       </div>
     </div>
 
+    <div id="ff-password-recovery" class="ff-account-box" hidden style="margin-top:14px">
+      <h3>Choose a New Password</h3>
+      <form id="ff-password-recovery-form">
+        <label>New Password
+          <input type="password" name="password" autocomplete="new-password"
+            minlength="8" placeholder="At least 8 characters" required>
+        </label>
+        <label>Confirm New Password
+          <input type="password" name="confirmPassword" autocomplete="new-password"
+            minlength="8" placeholder="Enter password again" required>
+        </label>
+        <button class="btn" type="submit">Save New Password</button>
+      </form>
+    </div>
+
     <div id="ff-account-message" class="ff-account-message"
       role="status" aria-live="polite"></div>
   `;
@@ -167,12 +181,9 @@
 
     if (signedIn) {
       const user = session.user;
-      const displayName = user.user_metadata &&
-        user.user_metadata.display_name;
-
+      const displayName = user.user_metadata && user.user_metadata.display_name;
       byId("ff-account-identity").textContent =
         (displayName ? displayName + " · " : "") + (user.email || "");
-
       status.textContent = "Signed in";
       status.className = "pill good";
     } else {
@@ -187,19 +198,15 @@
     if (/invalid login credentials/i.test(text)) {
       return "The email or password is incorrect. Please try again.";
     }
-
     if (/email not confirmed/i.test(text)) {
       return "Please confirm your email address using the link we sent you.";
     }
-
     if (/user already registered/i.test(text)) {
       return "An account with this email already exists. Try logging in.";
     }
-
-    if (/password should be at least/i.test(text)) {
+    if (/password should be at least|password.*characters/i.test(text)) {
       return "Your password must be at least 8 characters.";
     }
-
     if (/rate limit|too many requests/i.test(text)) {
       return "Too many attempts. Please wait a little while and try again.";
     }
@@ -209,10 +216,6 @@
 
   async function startAccountSystem() {
     try {
-      if (typeof window.fetch !== "function") {
-        throw new Error("Your browser cannot connect to the account service.");
-      }
-
       const response = await fetch("/api/supabase-config", {
         method: "GET",
         cache: "no-store",
@@ -220,7 +223,6 @@
       });
 
       let config;
-
       try {
         config = await response.json();
       } catch (_) {
@@ -229,39 +231,29 @@
 
       if (!response.ok || !config || !config.success) {
         throw new Error(
-          (config && config.message) ||
-          "Could not load the account configuration."
+          (config && config.message) || "Could not load the account configuration."
         );
       }
 
       if (!config.url || !config.key) {
-        throw new Error(
-          "The account configuration is missing its public connection details."
-        );
+        throw new Error("The account configuration is missing its public connection details.");
       }
 
       if (!window.supabase ||
           typeof window.supabase.createClient !== "function") {
-        throw new Error(
-          "The Supabase library did not load. Refresh the page and try again."
-        );
+        throw new Error("The Supabase library did not load. Refresh the page and try again.");
       }
 
-      const client = window.supabase.createClient(
-        config.url,
-        config.key,
-        {
-          auth: {
-            autoRefreshToken: true,
-            persistSession: true,
-            detectSessionInUrl: true
-          }
+      const client = window.supabase.createClient(config.url, config.key, {
+        auth: {
+          autoRefreshToken: true,
+          persistSession: true,
+          detectSessionInUrl: true
         }
-      );
+      });
 
       window.ffSupabase = client;
 
-      // LOG IN
       byId("ff-login-form").addEventListener("submit", async (event) => {
         event.preventDefault();
 
@@ -273,28 +265,18 @@
         showMessage("Logging in...", false);
 
         try {
-          const result = await client.auth.signInWithPassword({
-            email,
-            password
-          });
-
+          const result = await client.auth.signInWithPassword({ email, password });
           if (result.error) throw result.error;
 
           showMessage("You are logged in!", false);
           form.reset();
-
         } catch (error) {
-          showMessage(
-            friendlyError(error, "Login failed."),
-            true
-          );
-
+          showMessage(friendlyError(error, "Login failed."), true);
         } finally {
           setFormBusy(form, false);
         }
       });
 
-      // CREATE ACCOUNT
       byId("ff-signup-form").addEventListener("submit", async (event) => {
         event.preventDefault();
 
@@ -305,21 +287,13 @@
         const confirmPassword = form.elements.confirmPassword.value;
 
         if (displayName.length < 2) {
-          showMessage(
-            "Please enter a display name with at least 2 characters.",
-            true
-          );
+          showMessage("Please enter a display name with at least 2 characters.", true);
           return;
         }
-
         if (password.length < 8) {
-          showMessage(
-            "Your password must be at least 8 characters.",
-            true
-          );
+          showMessage("Your password must be at least 8 characters.", true);
           return;
         }
-
         if (password !== confirmPassword) {
           showMessage("Your passwords do not match.", true);
           return;
@@ -333,9 +307,7 @@
             email,
             password,
             options: {
-              data: {
-                display_name: displayName
-              },
+              data: { display_name: displayName },
               emailRedirectTo: window.location.origin
             }
           });
@@ -345,56 +317,38 @@
           form.reset();
 
           if (result.data && result.data.session) {
-            showMessage(
-              "Your account has been created and you are signed in.",
-              false
-            );
+            showMessage("Your account has been created and you are signed in.", false);
           } else {
             showMessage(
               "Account created! Check your email for a confirmation link, then log in.",
               false
             );
           }
-
         } catch (error) {
-          showMessage(
-            friendlyError(error, "Could not create your account."),
-            true
-          );
-
+          showMessage(friendlyError(error, "Could not create your account."), true);
         } finally {
           setFormBusy(form, false);
         }
       });
 
-      // FORGOT PASSWORD
       byId("ff-forgot-password").addEventListener("click", async () => {
         const email = byId("ff-login-form").elements.email.value.trim();
 
         if (!email) {
-          showMessage(
-            "Enter your email in the Log In box first, then select Forgot Password.",
-            true
-          );
-
+          showMessage("Enter your email in the Log In box first, then select Forgot Password.", true);
           byId("ff-login-form").elements.email.focus();
           return;
         }
 
         const button = byId("ff-forgot-password");
-
         button.disabled = true;
         button.textContent = "Sending...";
-
         showMessage("Requesting a password reset...", false);
 
         try {
-          const result = await client.auth.resetPasswordForEmail(
-            email,
-            {
-              redirectTo: window.location.origin
-            }
-          );
+          const result = await client.auth.resetPasswordForEmail(email, {
+            redirectTo: window.location.origin
+          });
 
           if (result.error) throw result.error;
 
@@ -402,87 +356,97 @@
             "If an account exists for that email, a password-reset link will be sent. Check your inbox and spam folder.",
             false
           );
-
         } catch (error) {
-          showMessage(
-            friendlyError(error, "Could not request a password reset."),
-            true
-          );
-
+          showMessage(friendlyError(error, "Could not request a password reset."), true);
         } finally {
           button.disabled = false;
           button.textContent = "Forgot Password?";
         }
       });
 
-      // LOG OUT
+      byId("ff-password-recovery-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        const form = event.currentTarget;
+        const password = form.elements.password.value;
+        const confirmPassword = form.elements.confirmPassword.value;
+
+        if (password.length < 8) {
+          showMessage("Your password must be at least 8 characters.", true);
+          return;
+        }
+
+        if (password !== confirmPassword) {
+          showMessage("Your passwords do not match.", true);
+          return;
+        }
+
+        setFormBusy(form, true);
+        showMessage("Updating your password...", false);
+
+        try {
+          const result = await client.auth.updateUser({ password });
+          if (result.error) throw result.error;
+
+          form.reset();
+          byId("ff-password-recovery").hidden = true;
+          showMessage("Your password has been updated successfully.", false);
+        } catch (error) {
+          showMessage(friendlyError(error, "Could not update your password."), true);
+        } finally {
+          setFormBusy(form, false);
+        }
+      });
+
       byId("ff-logout-button").addEventListener("click", async () => {
         const button = byId("ff-logout-button");
-
         button.disabled = true;
         showMessage("Logging out...", false);
 
         try {
           const result = await client.auth.signOut();
-
           if (result.error) throw result.error;
 
           showMessage("You have been logged out.", false);
-
         } catch (error) {
-          showMessage(
-            friendlyError(error, "Could not log out."),
-            true
-          );
-
+          showMessage(friendlyError(error, "Could not log out."), true);
         } finally {
           button.disabled = false;
         }
       });
 
-      // Keep account UI synchronized with authentication changes.
-      client.auth.onAuthStateChange((_event, session) => {
+      client.auth.onAuthStateChange((event, session) => {
         renderAccount(session);
 
-        document.dispatchEvent(
-          new CustomEvent("ff:auth-state-changed", {
-            detail: { session }
-          })
-        );
+        if (event === "PASSWORD_RECOVERY") {
+          byId("ff-password-recovery").hidden = false;
+          showMessage("Enter and save your new password below.", false);
+        }
+
+        document.dispatchEvent(new CustomEvent("ff:auth-state-changed", {
+          detail: { session }
+        }));
       });
 
-      // Check whether the visitor already has a saved session.
       const sessionResult = await client.auth.getSession();
-
-      if (sessionResult.error) {
-        throw sessionResult.error;
-      }
+      if (sessionResult.error) throw sessionResult.error;
 
       renderAccount(sessionResult.data.session);
 
       status.textContent = "Connected";
       status.className = "pill good";
 
-      document.dispatchEvent(
-        new CustomEvent("ff:auth-ready", {
-          detail: {
-            client,
-            session: sessionResult.data.session
-          }
-        })
-      );
+      document.dispatchEvent(new CustomEvent("ff:auth-ready", {
+        detail: { client, session: sessionResult.data.session }
+      }));
 
     } catch (error) {
       window.ffSupabase = null;
-
       status.textContent = "Connection error";
       status.className = "pill bad";
 
       showMessage(
-        friendlyError(
-          error,
-          "Could not connect to the account service. Refresh the page and try again."
-        ),
+        friendlyError(error, "Could not connect to the account service. Refresh the page and try again."),
         true
       );
 
@@ -491,5 +455,4 @@
   }
 
   startAccountSystem();
-
 })();
