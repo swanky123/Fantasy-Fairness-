@@ -909,7 +909,7 @@ async function createLeague() {
         team_count: teamCount,
         scoring_format: scoring,
         draft_type: draft,
-        visibility: access,
+       visibility: access.toLowerCase(),
         status: "active"
       })
       .select()
