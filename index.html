@@ -80,7 +80,11 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
 </section>
 
 <section id="draft" class="section">
-<div class="hero"><div><div class="eyebrow">Draft room</div><h1>Build your roster</h1><div class="muted">Demo draft board · 12 teams · snake order</div></div><span class="pill warn" id="pickStatus">Pick 1 of 144</span></div>
+<div class="card span12" style="margin-bottom:14px">
+  <div class="field"><label for="ffDraftLeague">Choose a league draft</label><select id="ffDraftLeague"><option value="">Loading your leagues...</option></select></div>
+  <p id="ffDraftCloudStatus" class="small">Connect your account and choose a league to load its shared draft.</p>
+</div>
+<div class="hero"><div><div class="eyebrow">Draft room</div><h1>Build your roster</h1><div class="muted">Shared league draft · snake order</div></div><span class="pill warn" id="pickStatus">Pick 1 of 144</span></div>
 <div class="grid">
 <div class="card span8">
   <div class="row"><h3>Available player pool</h3><span class="pill">Player database</span></div>
@@ -92,7 +96,7 @@ main{max-width:1180px;margin:28px auto;padding:0 20px}.hero{display:flex;justify
   <div class="row"><span id="poolSource" class="pill warn">Loading NFL player database...</span><span id="poolCount" class="small">Loading players...</span></div>
   <div class="playerlist" id="players"></div>
 </div>
-<div class="card span4"><h3>On the clock</h3><div class="stat" id="onClock">Team 1</div><div class="muted small" id="pickNumber">Overall pick 1 · Round 1</div><div class="notice" style="margin:14px 0">This is a local draft-room prototype. Picks are saved in this browser only.</div><h3>Recent picks</h3><div id="recentPicks" class="small">No picks yet.</div><button class="btn secondary" style="margin-top:14px" onclick="undoPick()">Undo last pick</button></div>
+<div class="card span4"><h3>On the clock</h3><div class="stat" id="onClock">Team 1</div><div class="muted small" id="pickNumber">Overall pick 1 · Round 1</div><div class="notice" style="margin:14px 0">League picks are saved online and shared with league members.</div><h3>Recent picks</h3><div id="recentPicks" class="small">No picks yet.</div><button class="btn secondary" style="margin-top:14px" onclick="undoPick()">Undo last pick</button></div>
 <div class="card span12"><h3>Draft board</h3><div id="draftBoard" class="small"></div></div>
 </div>
 </section>
@@ -1680,5 +1684,299 @@ ffInit();
   }
 })();
 </script>
+
+<script>
+/* ---------- Supabase shared draft room ---------- */
+(function () {
+  "use strict";
+  let cloudLeague = null;
+  let cloudMembers = [];
+  let cloudUser = null;
+  let cloudChosenOne = false;
+  let cloudReady = false;
+  let cloudLoading = false;
+  let cloudTeamCount = 12;
+  let draftRealtimeChannel = null;
+
+  const selector = document.getElementById("ffDraftLeague");
+  const status = document.getElementById("ffDraftCloudStatus");
+  const originalRenderPlayers = renderPlayers;
+
+  function setStatus(message, isError) {
+    if (!status) return;
+    status.textContent = message;
+    status.className = isError ? "small" : "small";
+    status.style.color = isError ? "#b42318" : "";
+  }
+
+  function cloudSnakeTeam(pickIndex) {
+    const round = Math.floor(pickIndex / cloudTeamCount);
+    const slot = pickIndex % cloudTeamCount;
+    return round % 2 === 0 ? slot : cloudTeamCount - 1 - slot;
+  }
+
+  function rebuildTeams() {
+    teams.splice(0, teams.length);
+    cloudMembers.forEach(function (member, index) {
+      teams.push({
+        id: member.id,
+        userId: member.user_id,
+        name: member.team_name || ("Team " + (index + 1)),
+        wins: 0,
+        losses: 0,
+        points: 0,
+        roster: []
+      });
+    });
+    if (!teams.length) {
+      for (let i = 0; i < cloudTeamCount; i++) {
+        teams.push({ name: "Team " + (i + 1), wins: 0, losses: 0, points: 0, roster: [] });
+      }
+    }
+  }
+
+  function renderCloudPlayers() {
+    originalRenderPlayers();
+    const buttons = document.querySelectorAll('#players button[data-id]');
+    buttons.forEach(function (button) {
+      button.disabled = !cloudReady || !cloudChosenOne || cloudLoading;
+      if (!cloudReady) button.title = "Choose a league with all teams joined first.";
+      else if (!cloudChosenOne) button.title = "Only The Chosen One can make draft picks.";
+    });
+  }
+
+  async function getClientAndUser() {
+    const client = window.ffSupabase;
+    if (!client) throw new Error("Your account connection is not ready. Refresh the page after signing in.");
+    const result = await client.auth.getUser();
+    if (result.error) throw result.error;
+    if (!result.data || !result.data.user) throw new Error("Please sign in to use a league draft.");
+    cloudUser = result.data.user;
+    return client;
+  }
+
+  async function loadDraftLeagues(preferredId) {
+    if (!selector) return;
+    try {
+      const client = await getClientAndUser();
+      const result = await client.from("league_members")
+        .select("league_id, team_name, is_chosen_one, leagues!inner(id,name,team_count,draft_type,status)")
+        .eq("user_id", cloudUser.id);
+      if (result.error) throw result.error;
+      const rows = result.data || [];
+      selector.innerHTML = '<option value="">Select one of your leagues</option>' + rows.map(function (row) {
+        const league = row.leagues;
+        return '<option value="' + ffEsc(league.id) + '">' + ffEsc(league.name) + ' (' + Number(league.team_count) + ' teams)</option>';
+      }).join("");
+      const chosen = preferredId || (rows[0] && rows[0].league_id) || "";
+      selector.value = chosen;
+      if (chosen) await loadSelectedLeague(chosen);
+      else {
+        cloudLeague = null;
+        cloudReady = false;
+        picks = [];
+        rebuildTeams();
+        setStatus("You do not have a league yet. Create or join a league, then select it here.");
+        renderDraft(); renderTeams();
+      }
+    } catch (error) {
+      selector.innerHTML = '<option value="">Could not load leagues</option>';
+      setStatus(error.message || "Could not load your leagues.", true);
+    }
+  }
+
+  async function loadSelectedLeague(leagueId) {
+    if (!leagueId) return;
+    cloudLoading = true;
+    cloudReady = false;
+    renderCloudPlayers();
+    setStatus("Loading league members and shared draft...");
+    try {
+      const client = await getClientAndUser();
+      const membershipResult = await client.from("league_members")
+        .select("id, league_id, user_id, team_name, is_chosen_one, joined_at, leagues!inner(id,name,team_count,draft_type,status)")
+        .eq("league_id", leagueId)
+        .order("joined_at", { ascending: true });
+      if (membershipResult.error) throw membershipResult.error;
+      const rows = membershipResult.data || [];
+      if (!rows.length) throw new Error("You are not a member of this league.");
+      cloudLeague = rows[0].leagues;
+      cloudTeamCount = Number(cloudLeague.team_count) || 12;
+      if (![8, 10, 12].includes(cloudTeamCount)) throw new Error("This draft currently supports leagues with 8, 10, or 12 teams.");
+      cloudMembers = rows;
+      cloudChosenOne = rows.some(function (member) { return member.user_id === cloudUser.id && member.is_chosen_one === true; });
+      rebuildTeams();
+
+      const pickResult = await client.from("league_draft_picks")
+        .select("id, overall_pick, round_number, team_member_id, player_id, player_name, position, nfl_team")
+        .eq("league_id", leagueId)
+        .order("overall_pick", { ascending: true });
+      if (pickResult.error) throw pickResult.error;
+
+      picks = (pickResult.data || []).map(function (pick) {
+        const teamIndex = cloudMembers.findIndex(function (member) { return member.id === pick.team_member_id; });
+        if (teamIndex < 0) return null;
+        const team = teams[teamIndex];
+        if (team) team.roster.push(pick.player_name);
+        return {
+          dbId: pick.id,
+          team: teamIndex,
+          memberId: pick.team_member_id,
+          player: pick.player_name,
+          round: pick.round_number,
+          overall: pick.overall_pick,
+          id: pick.player_id,
+          pos: pick.position,
+          nflTeam: pick.nfl_team
+        };
+      }).filter(Boolean);
+
+      cloudReady = true;
+      if (draftRealtimeChannel) {
+        await client.removeChannel(draftRealtimeChannel);
+        draftRealtimeChannel = null;
+      }
+      draftRealtimeChannel = client.channel("ff-draft-" + leagueId)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "league_draft_picks",
+          filter: "league_id=eq." + leagueId
+        }, function () {
+          if (!cloudLoading && cloudLeague && cloudLeague.id === leagueId) loadSelectedLeague(leagueId);
+        })
+        .subscribe();
+      const full = cloudMembers.length === cloudTeamCount;
+      if (!full) {
+        setStatus("This league has " + cloudMembers.length + " of " + cloudTeamCount + " teams filled. The draft unlocks when every team has joined.");
+      } else if (cloudChosenOne) {
+        setStatus("Shared draft loaded for " + cloudLeague.name + ". You are The Chosen One and can control the draft.");
+      } else {
+        setStatus("Shared draft loaded for " + cloudLeague.name + ". Only The Chosen One can make, undo, or reset picks.");
+      }
+      renderDraft(); renderTeams(); renderDashboard();
+    } catch (error) {
+      cloudReady = false;
+      picks = [];
+      rebuildTeams();
+      setStatus(error.message || "Could not load this league's draft.", true);
+      renderDraft(); renderTeams();
+    } finally {
+      cloudLoading = false;
+      renderCloudPlayers();
+    }
+  }
+
+  async function writeCloudAudit(action, details) {
+    try {
+      await window.ffSupabase.from("league_audit_log").insert({
+        league_id: cloudLeague.id,
+        actor_user_id: cloudUser.id,
+        action: action,
+        details: details || {}
+      });
+    } catch (e) { /* Draft changes remain the source of truth. */ }
+  }
+
+  window.makePick = async function (playerId) {
+    if (!cloudReady || !cloudLeague) return alert("Choose a league and wait for its draft to load.");
+    if (cloudMembers.length !== cloudTeamCount) return alert("Every team must join before the draft can begin.");
+    if (!cloudChosenOne) return alert("Only The Chosen One can make draft picks.");
+    if (picks.length >= cloudTeamCount * 12) return alert("The draft is complete.");
+    const player = ffPool.find(function (item) { return String(item.id) === String(playerId); });
+    if (!player) return;
+    if (picks.some(function (pick) { return String(pick.id) === String(player.id); })) return alert("That player has already been drafted.");
+
+    const overall = picks.length + 1;
+    const teamIndex = cloudSnakeTeam(picks.length);
+    const member = cloudMembers[teamIndex];
+    if (!member) return alert("The team for this pick could not be found.");
+    if (!confirm((member.team_name || teams[teamIndex].name) + " drafts " + player.name + " (" + player.pos + ")?")) return;
+
+    const { error } = await window.ffSupabase.from("league_draft_picks").insert({
+      league_id: cloudLeague.id,
+      overall_pick: overall,
+      round_number: Math.floor(picks.length / cloudTeamCount) + 1,
+      team_member_id: member.id,
+      player_id: String(player.id),
+      player_name: player.name,
+      position: player.pos,
+      nfl_team: player.team || null,
+      created_by: cloudUser.id
+    });
+    if (error) {
+      alert("The pick was not saved: " + error.message);
+      return;
+    }
+    await writeCloudAudit("draft_pick", { overall_pick: overall, player: player.name, team: member.team_name });
+    await loadSelectedLeague(cloudLeague.id);
+  };
+
+  window.undoPick = async function () {
+    if (!cloudReady || !cloudLeague) return alert("Choose a league first.");
+    if (!cloudChosenOne) return alert("Only The Chosen One can undo picks.");
+    const last = picks[picks.length - 1];
+    if (!last || !last.dbId) return;
+    if (!confirm("Undo pick #" + last.overall + " (" + last.player + ")?")) return;
+    const { error } = await window.ffSupabase.from("league_draft_picks")
+      .delete().eq("id", last.dbId).eq("league_id", cloudLeague.id);
+    if (error) return alert("The pick could not be undone: " + error.message);
+    await writeCloudAudit("draft_pick_undone", { overall_pick: last.overall, player: last.player });
+    await loadSelectedLeague(cloudLeague.id);
+  };
+
+  window.resetDraft = async function () {
+    if (!cloudReady || !cloudLeague) return alert("Choose a league first.");
+    if (!cloudChosenOne) return alert("Only The Chosen One can reset the draft.");
+    if (!picks.length) return;
+    if (!confirm("Reset this league's entire draft? All picks will be cleared.")) return;
+    const { error } = await window.ffSupabase.from("league_draft_picks")
+      .delete().eq("league_id", cloudLeague.id);
+    if (error) return alert("The draft could not be reset: " + error.message);
+    await writeCloudAudit("draft_reset", { cleared_picks: picks.length });
+    await loadSelectedLeague(cloudLeague.id);
+  };
+
+  window.renderDraft = function () {
+    const total = cloudTeamCount * 12;
+    const count = picks.length;
+    const teamIndex = count < total ? cloudSnakeTeam(count) : 0;
+    const nextTeam = cloudMembers[teamIndex];
+    const pickStatus = ffById("pickStatus");
+    if (pickStatus) pickStatus.textContent = "Pick " + Math.min(count + 1, total) + " of " + total;
+    if (ffById("onClock")) ffById("onClock").textContent = count >= total ? "Draft complete" : (nextTeam ? nextTeam.team_name : "Waiting for teams");
+    if (ffById("pickNumber")) ffById("pickNumber").textContent = count >= total ? "All picks made" : "Overall pick " + (count + 1) + " · Round " + (Math.floor(count / cloudTeamCount) + 1);
+    if (ffById("recentPicks")) ffById("recentPicks").innerHTML = picks.slice(-8).reverse().map(function (pick) {
+      return "#" + pick.overall + " " + ffEsc(teams[pick.team] ? teams[pick.team].name : "Team") + ": " + ffEsc(pick.player);
+    }).join("<br>") || "No picks yet.";
+    if (ffById("draftBoard")) ffById("draftBoard").innerHTML = picks.length ? picks.map(function (pick) {
+      return '<span class="pill" style="margin:3px">#' + pick.overall + " " + ffEsc(teams[pick.team] ? teams[pick.team].name : "Team") + ": " + ffEsc(pick.player) + (pick.pos ? " (" + ffEsc(pick.pos) + ")" : "") + "</span>";
+    }).join("") : "Draft board is empty.";
+    renderCloudPlayers();
+  };
+
+  window.renderTeams = function () {
+    if (!ffById("teamCards")) return;
+    ffById("teamCards").innerHTML = teams.map(function (team, index) {
+      const roster = team.roster.map(function (name) {
+        return '<div class="small" style="padding:4px 0;border-bottom:1px solid var(--line)">' + ffEsc(name) + "</div>";
+      }).join("") || '<span class="small">Roster empty</span>';
+      return '<div class="card span3"><div class="team"><div class="avatar">' + (index + 1) + "</div><b>" + ffEsc(team.name) + '</b></div><div class="stat">' + team.roster.length + '</div><div class="small">Players drafted</div><div style="margin-top:10px">' + roster + "</div></div>";
+    }).join("");
+  };
+
+  window.renderPlayers = renderCloudPlayers;
+
+  if (selector) selector.addEventListener("change", function () {
+    loadSelectedLeague(selector.value);
+  });
+
+  window.addEventListener("ff:auth-ready", function () { loadDraftLeagues(); });
+  window.addEventListener("ff:auth-state-changed", function () { loadDraftLeagues(); });
+  if (window.ffSupabase) loadDraftLeagues();
+  else setStatus("Sign in, then choose one of your leagues to load its shared draft.");
+})();
+</script>
+
 </body>
 </html>
