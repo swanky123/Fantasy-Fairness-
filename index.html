@@ -1546,6 +1546,86 @@ function loadSettings() {
   } catch (e) {}
 }
 
+/* ---------- My Leagues: load shared memberships from Supabase ---------- */
+async function renderLeagues() {
+  const directory = ffById("leagueDirectory");
+
+  if (!window.ffSupabase) {
+    directory.innerHTML = "Connecting to your account...";
+    return;
+  }
+
+  directory.innerHTML = '<div class="empty">Loading your leagues...</div>';
+
+  const { data: userData, error: userError } =
+    await window.ffSupabase.auth.getUser();
+
+  if (userError || !userData.user) {
+    directory.innerHTML = "Please sign in to see your leagues.";
+    return;
+  }
+
+  const { data, error } = await window.ffSupabase
+    .from("league_members")
+    .select(`
+      league_id,
+      team_name,
+      is_chosen_one,
+      leagues!inner (
+        id,
+        name,
+        code,
+        team_count,
+        scoring_format,
+        draft_type,
+        visibility,
+        status
+      )
+    `)
+    .eq("user_id", userData.user.id);
+
+  if (error) {
+    console.error("My Leagues loading error:", error);
+    directory.innerHTML =
+      "Could not load your leagues: " + ffEsc(error.message);
+    return;
+  }
+
+  if (!data || !data.length) {
+    directory.innerHTML =
+      '<div class="empty">You have not joined any leagues yet.</div>';
+    return;
+  }
+
+  const cards = await Promise.all(data.map(async function (membership) {
+    const league = membership.leagues;
+
+    const { count, error: countError } = await window.ffSupabase
+      .from("league_members")
+      .select("id", { count: "exact", head: true })
+      .eq("league_id", league.id);
+
+    const members = countError ? "—" : (count || 0);
+
+    return `
+      <div class="card" style="margin:10px 0">
+        <h3>${ffEsc(league.name)}</h3>
+        <p>League ID: ${ffEsc(league.code)}</p>
+        <p>${league.team_count} teams · ${ffEsc(league.scoring_format)}</p>
+        <p>Draft: ${ffEsc(league.draft_type)}</p>
+        <p>Members: ${members}/${league.team_count}</p>
+        <p>Your team: ${ffEsc(membership.team_name || "Team")}</p>
+        ${membership.is_chosen_one
+          ? '<span class="pill good">The Chosen One</span>'
+          : ""}
+        <span class="pill">${ffEsc(league.visibility)}</span>
+      </div>
+    `;
+  }));
+
+  directory.innerHTML = cards.join("");
+}
+
 /* ---------- initialize saved preview state and player pool ---------- */
 function ffInit() {
   ffLoad();
