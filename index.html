@@ -961,6 +961,64 @@ async function createLeague() {
 }
 
 
+/* ---------- public league directory: load from Supabase ---------- */
+async function renderPublicLeagues() {
+  const directory = ffById("publicLeagueDirectory");
+  if (!directory) return;
+
+  const searchInput = ffById("publicLeagueSearch");
+  const query = (searchInput ? searchInput.value : "").trim().toLowerCase();
+
+  if (!window.ffSupabase) {
+    directory.innerHTML = '<div class="empty">Supabase is not connected. Please refresh.</div>';
+    return;
+  }
+
+  directory.innerHTML = '<div class="empty">Loading public leagues...</div>';
+
+  const { data, error } = await window.ffSupabase
+    .from("leagues")
+    .select("id, name, code, team_count, scoring_format, draft_type, visibility, status")
+    .eq("visibility", "public")
+    .eq("status", "active")
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.error("Public league loading error:", error);
+    directory.innerHTML = '<div class="empty">Could not load public leagues: ' + ffEsc(error.message) + '</div>';
+    return;
+  }
+
+  const publicLeagues = (data || []).filter(function (league) {
+    return [
+      league.name,
+      league.code,
+      league.scoring_format,
+      league.draft_type
+    ].join(" ").toLowerCase().includes(query);
+  });
+
+  if (!publicLeagues.length) {
+    directory.innerHTML = '<div class="empty">No public leagues match your search.</div>';
+    return;
+  }
+
+  directory.innerHTML = publicLeagues.map(function (league) {
+    return `
+      <div class="directory-card">
+        <h4>${ffEsc(league.name)}</h4>
+        <div class="small">League ID: ${ffEsc(league.code)}</div>
+        <div class="directory-meta">
+          <span class="pill">${league.team_count} teams</span>
+          <span class="pill">${ffEsc(league.scoring_format)}</span>
+          <span class="pill">${ffEsc(league.draft_type)} draft</span>
+          <span class="pill">Active</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
 /* ---------- draft ---------- */
 function renderPlayers() {
   const searchBox = ffById("playerSearch");
